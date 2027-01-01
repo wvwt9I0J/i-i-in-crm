@@ -376,4 +376,146 @@ func EnrichDeal(d *models.Deal) {
 			d.ComputedStatus = "expiring"
 		}
 	}
+	if d.ApprovalStatus == "" {
+		d.ApprovalStatus = "approved"
+	}
+	if d.CommissionBase != "profit" {
+		d.CommissionBase = "revenue"
+	}
+	if d.BillingCycle != "monthly" {
+		d.BillingCycle = "total"
+	}
+	months := d.CommissionMonths
+	if months <= 0 {
+		months = max(d.DurationMonths, 1)
+		d.CommissionMonths = months
+	}
+	elapsedDays := max(int(now.Sub(d.StartAt).Hours()/24.0), 0)
+	d.ElapsedMonths = min(elapsedDays/30, months)
+	d.RemainingMonths = max(months-d.ElapsedMonths, 0)
+	if now.After(d.EndAt) {
+		d.ElapsedMonths = months
+		d.RemainingMonths = 0
+	}
+	ComputeDealFinancials(d, nil, nil)
+}
+
+func roundMoney(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+// ComputeDealFinancials calculates exact employee commission (brüt/kâr, total/monthly)
+// and remaining manager profit pool split equally (50-50, 33.33-33.33-33.34, etc.) or by custom percentages.
+func ComputeDealFinancials(d *models.Deal, allUsers []models.User, partnerships []models.Partnership) {
+	months := d.CommissionMonths
+	if months <= 0 {
+		months = max(d.DurationMonths, 1)
+	}
+	val := math.Max(d.ContractValue, 0)
+	cost := math.Max(d.EstimatedCost, 0)
+	rate := math.Min(math.Max(d.CommissionRate, 0), 100)
+
+	totalRev := val
+	totalCost := cost
+	if d.BillingCycle == "monthly" {
+		totalRev = roundMoney(val * float64(months))
+		totalCost = roundMoney(cost * float64(months))
+	}
+
+	base := totalRev
+	if d.CommissionBase == "profit" {
+		base = math.Max(totalRev-totalCost, 0)
+	}
+
+	empTotal := 0.0
+	empMonthly := 0.0
+	if d.SalespersonID != "" && rate > 0 {
+		empTotal = roundMoney(base * rate / 100.0)
+		empMonthly = roundMoney(empTotal / float64(months))
+	}
+	d.EmployeeCommissionTotal = empTotal
+	d.EmployeeCommissionMonthly = empMonthly
+
+	poolTotal := roundMoney(math.Max(totalRev-totalCost-empTotal, 0))
+	poolMonthly := roundMoney(poolTotal / float64(months))
+	d.ManagerPoolTotal = poolTotal
+	d.ManagerPoolMonthly = poolMonthly
+
+	userNameByID := map[string]string{}
+	for _, u := range allUsers {
+		userNameByID[u.ID] = u.DisplayName
+	}
+	if d.SalespersonID != "" && userNameByID[d.SalespersonID] != "" {
+		d.SalespersonName = userNameByID[d.SalespersonID]
+	}
+
+	if len(d.ManagerSplits) > 0 {
+		hydrated := make([]models.ManagerSplit, 0, len(d.ManagerSplits))
+		for _, ms := range d.ManagerSplits {
+			if ms.UserID == "" || ms.SharePercent < 0 {
+				continue
+			}
+			pct := math.Min(ms.SharePercent, 100)
+			name := ms.DisplayName
+			if userNameByID[ms.UserID] != "" {
+				name = userNameByID[ms.UserID]
+			}
+			hydrated = append(hydrated, models.ManagerSplit{
+				UserID:        ms.UserID,
+				DisplayName:   name,
+				SharePercent:  roundMoney(pct),
+				TotalAmount:   roundMoney(poolTotal * pct / 100.0),
+				MonthlyAmount: roundMoney(poolMonthly * pct / 100.0),
+			})
+		}
+		d.ManagerSplits = hydrated
+		return
+	}
+
+	// Auto-compute equal manager split across active managers in the deal's company/partnership scope
+	if len(allUsers) == 0 || d.CompanyID == "" {
+		return
+	}
+	targetComps := []string{d.CompanyID}
+	for _, cid := range d.ACL.CompanyIDs {
+		if cid != "" && !slices.Contains(targetComps, cid) {
+			targetComps = append(targetComps, cid)
+		}
+	}
+	var mgrs []models.User
+	for _, u := range allUsers {
+		if !u.IsActive || u.Role != models.RoleManager {
+			continue
+		}
+		eff := EffectiveCompanyIDs(&u, partnerships, d.ACL.Scope == "partnership")
+		for _, tc := range targetComps {
+			if slices.Contains(eff, tc) {
+				mgrs = append(mgrs, u)
+				break
+			}
+		}
+	}
+	if len(mgrs) == 0 {
+		return
+	}
+	n := len(mgrs)
+	basePct := math.Floor(10000.0/float64(n)) / 100.0
+	splits := make([]models.ManagerSplit, 0, n)
+	usedPct := 0.0
+	for i, m := range mgrs {
+		pct := basePct
+		if i == n-1 {
+			pct = roundMoney(100.0 - usedPct)
+		} else {
+			usedPct = roundMoney(usedPct + pct)
+		}
+		splits = append(splits, models.ManagerSplit{
+			UserID:        m.ID,
+			DisplayName:   m.DisplayName,
+			SharePercent:  pct,
+			TotalAmount:   roundMoney(poolTotal * pct / 100.0),
+			MonthlyAmount: roundMoney(poolMonthly * pct / 100.0),
+		})
+	}
+	d.ManagerSplits = splits
 }

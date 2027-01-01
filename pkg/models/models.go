@@ -24,9 +24,12 @@ type Permissions struct {
 	CanViewReports    bool `json:"canViewReports"`
 	CanViewFinancials bool `json:"canViewFinancials"` // Revenue, contract amounts, profit/margin figures (FLS)
 
-	// Deals (İş Bağlama & Anlaşmalar)
-	CanViewDeals   bool `json:"canViewDeals"`
-	CanManageDeals bool `json:"canManageDeals"`
+	// Deals & Commissions (İş Bağlama, Portföy Gönderimi & Komisyon)
+	CanViewDeals         bool `json:"canViewDeals"`
+	CanSubmitDeals       bool `json:"canSubmitDeals"`       // Satış elemanı müşteri portföyü & sözleşme gönderir (müdür onayına)
+	CanManageDeals       bool `json:"canManageDeals"`
+	CanViewCommissions   bool `json:"canViewCommissions"`   // Şirket geneli komisyon oranları & tutarları (Muhasebeci/Müdür/Admin)
+	CanManageCommissions bool `json:"canManageCommissions"` // Komisyon % ayarlama, onaylama, müdür payı dağıtımı (Müdür/Admin; izinle devredilebilir)
 
 	// Costs (Maliyet Tablosu)
 	CanViewCosts   bool `json:"canViewCosts"`
@@ -57,7 +60,8 @@ func DefaultPermissions(role Role) Permissions {
 	case RoleAdmin, RoleManager:
 		return Permissions{
 			CanManageUsers: true, CanManageGroups: true, CanViewReports: true, CanViewFinancials: true,
-			CanViewDeals: true, CanManageDeals: true,
+			CanViewDeals: true, CanSubmitDeals: true, CanManageDeals: true,
+			CanViewCommissions: true, CanManageCommissions: true,
 			CanViewCosts: true, CanManageCosts: true,
 			CanViewTasks: true, CanUpdateOwnTasks: true, CanManageTasks: true,
 			CanViewTables: true, CanEditTables: true, CanCreateTables: true,
@@ -67,10 +71,10 @@ func DefaultPermissions(role Role) Permissions {
 	case RoleAssistantManager:
 		// Operational deputy: leads Klasman teams, tasks, tables, deals, docs, portal files.
 		// Separation of duties: cannot manage user accounts/passwords or modify company cost ledger;
-		// financial amounts and cost views default off (optional read-only by Admin/Manager).
+		// financial amounts and commission configuration default off (delegatable by Manager/Admin).
 		return Permissions{
 			CanManageGroups:   true,
-			CanViewDeals:      true, CanManageDeals: true,
+			CanViewDeals:      true, CanSubmitDeals: true, CanManageDeals: true,
 			CanViewTasks:      true, CanUpdateOwnTasks: true, CanManageTasks: true,
 			CanViewTables:     true, CanEditTables: true, CanCreateTables: true,
 			CanViewDocs:       true, CanEditDocs: true, CanCreateDocs: true,
@@ -79,7 +83,7 @@ func DefaultPermissions(role Role) Permissions {
 	case RoleAccountant:
 		return Permissions{
 			CanViewReports: true, CanViewFinancials: true,
-			CanViewDeals: true,
+			CanViewDeals: true, CanViewCommissions: true,
 			CanViewCosts: true, CanManageCosts: true,
 			CanViewTasks: true, CanUpdateOwnTasks: true,
 			CanViewTables: true, CanEditTables: true, CanCreateTables: true,
@@ -106,7 +110,9 @@ func EnforceRoleCeiling(role Role, p Permissions) Permissions {
 		return DefaultPermissions(RoleAdmin)
 	}
 	// Normalize implied view permissions first
-	if p.CanManageDeals { p.CanViewDeals = true }
+	if p.CanManageDeals { p.CanViewDeals = true; p.CanSubmitDeals = true }
+	if p.CanSubmitDeals { p.CanViewDeals = true }
+	if p.CanManageCommissions { p.CanViewCommissions = true }
 	if p.CanManageCosts { p.CanViewCosts = true }
 	if p.CanManageTasks { p.CanViewTasks = true; p.CanUpdateOwnTasks = true }
 	if p.CanUpdateOwnTasks { p.CanViewTasks = true }
@@ -118,12 +124,16 @@ func EnforceRoleCeiling(role Role, p Permissions) Permissions {
 
 	switch role {
 	case RoleEmployee:
-		// Hard ceiling: Employees NEVER create tables/tasks/docs, NEVER see costs/financials/revenue charts, NEVER manage users/groups/deals
+		// Hard ceiling: Employees NEVER create tables/tasks/docs, NEVER see company costs/financials/revenue charts,
+		// NEVER view other employees' commissions or set commission rates, NEVER manage users/groups/deals.
+		// Employees MAY hold CanSubmitDeals to submit their own customer portfolio + contract PDF to Managers.
 		p.CanManageUsers = false
 		p.CanManageGroups = false
 		p.CanViewReports = false
 		p.CanViewFinancials = false
 		p.CanManageDeals = false
+		p.CanViewCommissions = false
+		p.CanManageCommissions = false
 		p.CanViewCosts = false
 		p.CanManageCosts = false
 		p.CanManageTasks = false
@@ -243,37 +253,68 @@ type User struct {
 	LastLoginAt    *time.Time      `json:"lastLoginAt,omitempty"`
 }
 
+type ManagerSplit struct {
+	UserID        string  `json:"userId"`
+	DisplayName   string  `json:"displayName,omitempty"`
+	SharePercent  float64 `json:"sharePercent"`
+	TotalAmount   float64 `json:"totalAmount"`
+	MonthlyAmount float64 `json:"monthlyAmount"`
+}
+
 type Deal struct {
-	ID             string     `json:"id"`
-	Folder         string     `json:"folder"`
-	CompanyID      string     `json:"companyId"`
-	PartnershipID  string     `json:"partnershipId,omitempty"`
-	BusinessName   string     `json:"businessName"`
-	ContactName    string     `json:"contactName"`
-	ContactPhone   string     `json:"contactPhone"`
-	ContactEmail   string     `json:"contactEmail"`
-	Address        string     `json:"address"`
-	DurationMonths int        `json:"durationMonths"`
-	DurationDays   int        `json:"durationDays"`
-	StartAt        time.Time  `json:"startAt"`
-	EndAt          time.Time  `json:"endAt"`
-	ContractValue  float64    `json:"contractValue"`
-	EstimatedCost  float64    `json:"estimatedCost"`
-	Currency       string     `json:"currency"`
-	Status         string     `json:"status"` // "active" | "draft" | "completed" | "cancelled"
-	Notes          string     `json:"notes"`
-	AssignedUserID string     `json:"assignedUserId,omitempty"`
-	ACL            AccessRule `json:"acl"`
-	CreatedBy      string     `json:"createdBy"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	ID               string         `json:"id"`
+	Folder           string         `json:"folder"`
+	CompanyID        string         `json:"companyId"`
+	PartnershipID    string         `json:"partnershipId,omitempty"`
+	BusinessName     string         `json:"businessName"`
+	Website          string         `json:"website"`
+	Instagram        string         `json:"instagram"`
+	ContactName      string         `json:"contactName"`
+	ContactPhone     string         `json:"contactPhone"`
+	ContactEmail     string         `json:"contactEmail"`
+	Address          string         `json:"address"`
+	DurationMonths   int            `json:"durationMonths"`
+	DurationDays     int            `json:"durationDays"`
+	StartAt          time.Time      `json:"startAt"`
+	EndAt            time.Time      `json:"endAt"`
+	ContractValue    float64        `json:"contractValue"`
+	EstimatedCost    float64        `json:"estimatedCost"`
+	Currency         string         `json:"currency"`
+	Status           string         `json:"status"` // "active" | "draft" | "completed" | "cancelled"
+	Notes            string         `json:"notes"`
+	AssignedUserID   string         `json:"assignedUserId,omitempty"`
+	ContractFileID   string         `json:"contractFileId,omitempty"`
+	ContractFileName string         `json:"contractFileName,omitempty"`
+	ApprovalStatus   string         `json:"approvalStatus"` // "approved" | "pending" | "rejected"
+	ApprovedBy       string         `json:"approvedBy,omitempty"`
+	ApprovedAt       *time.Time     `json:"approvedAt,omitempty"`
+	SalespersonID    string         `json:"salespersonId,omitempty"`
+	CommissionBase   string         `json:"commissionBase"` // "revenue" | "profit"
+	BillingCycle     string         `json:"billingCycle"`   // "total" | "monthly"
+	CommissionRate   float64        `json:"commissionRate"`
+	CommissionMonths int            `json:"commissionMonths"`
+	ManagerSplits    []ManagerSplit `json:"managerSplits,omitempty"`
+	ACL              AccessRule     `json:"acl"`
+	CreatedBy        string         `json:"createdBy"`
+	CreatedAt        time.Time      `json:"createdAt"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
 
 	// Computed fields returned by API
-	RemainingDays   int     `json:"remainingDays"`
-	RemainingHours  int     `json:"remainingHours"`
-	ProgressPercent float64 `json:"progressPercent"`
-	ComputedStatus  string  `json:"computedStatus"`
-	AccessLevel     string  `json:"accessLevel,omitempty"`
+	SalespersonName           string  `json:"salespersonName,omitempty"`
+	RemainingDays             int     `json:"remainingDays"`
+	RemainingHours            int     `json:"remainingHours"`
+	ElapsedMonths             int     `json:"elapsedMonths"`
+	RemainingMonths           int     `json:"remainingMonths"`
+	ProgressPercent           float64 `json:"progressPercent"`
+	ComputedStatus            string  `json:"computedStatus"`
+	EmployeeCommissionTotal   float64 `json:"employeeCommissionTotal"`
+	EmployeeCommissionMonthly float64 `json:"employeeCommissionMonthly"`
+	ManagerPoolTotal          float64 `json:"managerPoolTotal"`
+	ManagerPoolMonthly        float64 `json:"managerPoolMonthly"`
+	MyManagerSharePercent     float64 `json:"myManagerSharePercent,omitempty"`
+	MyManagerShareTotal       float64 `json:"myManagerShareTotal,omitempty"`
+	MyManagerShareMonthly     float64 `json:"myManagerShareMonthly,omitempty"`
+	AccessLevel               string  `json:"accessLevel,omitempty"`
 }
 
 type CostItem struct {

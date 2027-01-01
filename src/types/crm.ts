@@ -7,7 +7,10 @@ export interface Permissions {
   canViewReports: boolean
   canViewFinancials: boolean
   canViewDeals: boolean
+  canSubmitDeals: boolean
   canManageDeals: boolean
+  canViewCommissions: boolean
+  canManageCommissions: boolean
   canViewCosts: boolean
   canManageCosts: boolean
   canViewTasks: boolean
@@ -103,12 +106,55 @@ export interface Group {
   createdAt: string
 }
 
+export interface ManagerSplit {
+  userId: string
+  displayName?: string
+  sharePercent: number
+  totalAmount?: number
+  monthlyAmount?: number
+}
+
+export interface CommissionPersonRollup {
+  userId: string
+  displayName: string
+  dealCount: number
+  totalAmount: number
+  monthlyAmount: number
+  activeMonthsMax: number
+}
+
+export interface CommissionSummary {
+  scope: 'self' | 'portfolio' | 'company' | 'all'
+  myDealsCount?: number
+  myPendingCount?: number
+  myApprovedCount?: number
+  myRejectedCount?: number
+  myApprovedVolume?: number
+  myTotalCommission?: number
+  myMonthlyCommission?: number
+  monthlySeries?: { month: string; amount: number }[]
+  visibleDealsCount?: number
+  pendingApprovalsCount?: number
+  approvedDealsCount?: number
+  totalEmployeeCommissions?: number
+  monthlyEmployeeCommissions?: number
+  totalManagerPool?: number
+  monthlyManagerPool?: number
+  myManagerShareTotal?: number
+  myManagerShareMonthly?: number
+  byEmployee?: CommissionPersonRollup[]
+  byManager?: CommissionPersonRollup[]
+  deals?: Deal[]
+}
+
 export interface Deal {
   id: string
   folder: string
   companyId: string
   partnershipId?: string
   businessName: string
+  website?: string
+  instagram?: string
   contactName: string
   contactPhone: string
   contactEmail: string
@@ -120,6 +166,27 @@ export interface Deal {
   contractValue: number
   estimatedCost: number
   currency: string
+  contractFileId?: string
+  contractFileName?: string
+  approvalStatus?: 'approved' | 'pending' | 'rejected'
+  approvedBy?: string
+  approvedAt?: string
+  salespersonId?: string
+  salespersonName?: string
+  commissionBase?: 'revenue' | 'profit'
+  billingCycle?: 'total' | 'monthly'
+  commissionRate?: number
+  commissionMonths?: number
+  managerSplits?: ManagerSplit[]
+  elapsedMonths?: number
+  remainingMonths?: number
+  employeeCommissionTotal?: number
+  employeeCommissionMonthly?: number
+  managerPoolTotal?: number
+  managerPoolMonthly?: number
+  myManagerSharePercent?: number
+  myManagerShareTotal?: number
+  myManagerShareMonthly?: number
   status: string
   notes: string
   assignedUserId?: string

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
-import { Building2, Eye, EyeOff, Layers, Plus, ShieldAlert, Trash2, Users } from 'lucide-react'
+import { Building2, Eye, EyeOff, Layers, Percent, Plus, ShieldAlert, Trash2, Users } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import {
+  canManageCommissions,
   DEPARTMENTS,
   departmentLabel,
   enforceClientRoleCeiling,
@@ -14,6 +15,7 @@ import {
 } from '../lib/permissions'
 import { PermissionMatrixEditor, RoleGuideStrip } from '../components/RoleGuideCard'
 import { AdminCompaniesTab, AdminGroupsTab } from '../components/AdminCompanyGroups'
+import { CommissionModal } from '../components/CommissionModal'
 import type { AuditLog, Role, User } from '../types/crm'
 
 function defaultJobForRole(role: Role) {
@@ -26,6 +28,8 @@ export function AdminPage() {
   const isAdmin = user?.role === 'admin'
   const canManageUsers = isAdmin || Boolean(user?.permissions.canManageUsers)
   const canManageGroups = isAdmin || Boolean(user?.permissions.canManageGroups)
+  const canAssignComm = canManageCommissions(user)
+  const [commTargetUser, setCommTargetUser] = useState<User | null>(null)
 
   const [subTab, setSubTab] = useState<'users' | 'groups' | 'companies' | 'audit'>(canManageUsers ? 'users' : 'groups')
   const [showRoleGuide, setShowRoleGuide] = useState(true)
@@ -487,6 +491,11 @@ export function AdminPage() {
                       </td>
                       <td className="text-right align-top whitespace-nowrap">
                         <div className="flex flex-wrap justify-end gap-1">
+                          {canAssignComm && u.role !== 'admin' && (
+                            <button onClick={() => setCommTargetUser(u)} className="crm-btn !py-1 !px-2 text-[11px]" title="Bu çalışana doğrudan anlaşma & komisyon % ata">
+                              <Percent size={12} /> Komisyon / İş Ata
+                            </button>
+                          )}
                           {isAdmin && u.id !== user?.id && (
                             <button onClick={() => startPreviewAs(u.id)} className="crm-btn !py-1 !px-2 text-[11px]" title="Bu kullanıcının gözüyle canlı ekranı gör">
                               <Eye size={12} /> Gözüyle Gör
@@ -510,6 +519,14 @@ export function AdminPage() {
             </table>
           </div>
         </div>
+      )}
+
+      {commTargetUser && (
+        <CommissionModal
+          preselectedUser={commTargetUser}
+          onClose={() => setCommTargetUser(null)}
+          onSaved={() => flash(`${commTargetUser.displayName} için anlaşma ve komisyon kaydedildi.`)}
+        />
       )}
 
       {subTab === 'audit' && isAdmin && (

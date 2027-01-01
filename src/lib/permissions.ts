@@ -22,7 +22,10 @@ export const EMPTY_PERMS: Permissions = {
   canViewReports: false,
   canViewFinancials: false,
   canViewDeals: false,
+  canSubmitDeals: false,
   canManageDeals: false,
+  canViewCommissions: false,
+  canManageCommissions: false,
   canViewCosts: false,
   canManageCosts: false,
   canViewTasks: false,
@@ -44,7 +47,10 @@ const FULL_MANAGER_PERMS: Permissions = {
   canViewReports: true,
   canViewFinancials: true,
   canViewDeals: true,
+  canSubmitDeals: true,
   canManageDeals: true,
+  canViewCommissions: true,
+  canManageCommissions: true,
   canViewCosts: true,
   canManageCosts: true,
   canViewTasks: true,
@@ -64,6 +70,7 @@ const ASSISTANT_MANAGER_PERMS: Permissions = {
   ...EMPTY_PERMS,
   canManageGroups: true,
   canViewDeals: true,
+  canSubmitDeals: true,
   canManageDeals: true,
   canViewTasks: true,
   canUpdateOwnTasks: true,
@@ -83,6 +90,7 @@ const ACCOUNTANT_PERMS: Permissions = {
   canViewReports: true,
   canViewFinancials: true,
   canViewDeals: true,
+  canViewCommissions: true,
   canViewCosts: true,
   canManageCosts: true,
   canViewTasks: true,
@@ -117,8 +125,8 @@ export const JOB_TITLES: JobTitleDef[] = [
     title: 'Satış Elemanı',
     role: 'employee',
     department: 'satis',
-    desc: 'Yetkili tablolarda satır düzenler, anlaşma iş bilgilerini (₺ tutarsız) ve görevlerini takip eder.',
-    perms: { ...EMPTY_PERMS, canViewDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
+    desc: 'Bağladığı müşteri portföyü & sözleşmesini müdüre gönderir, yalnız kendi komisyonunu görür, yetkili tabloları düzenler.',
+    perms: { ...EMPTY_PERMS, canViewDeals: true, canSubmitDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
   },
   {
     title: 'Muhasebe Elemanı',
@@ -152,8 +160,8 @@ export const JOB_TITLES: JobTitleDef[] = [
     title: 'Müşteri Temsilcisi',
     role: 'employee',
     department: 'musteri_iliskileri',
-    desc: 'Müşteri anlaşma bilgilerini (₺ tutarsız), takip tablolarını ve görevlerini günceller.',
-    perms: { ...EMPTY_PERMS, canViewDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
+    desc: 'Müşteri portföyü & sözleşmesi gönderir, yalnız kendi komisyonunu ve takip tablolarını görür.',
+    perms: { ...EMPTY_PERMS, canViewDeals: true, canSubmitDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
   },
   {
     title: 'Operasyon / Saha Elemanı',
@@ -229,9 +237,9 @@ export const PERM_PRESETS: Record<string, { label: string; desc: string; role: R
   },
   employee_sales: {
     label: 'Satış / Saha Elemanı',
-    desc: 'Yetkili tablolarda satır değiştirir, anlaşma iş bilgilerini (₺ tutarsız) görür. Tablo/görev açamaz.',
+    desc: 'Müşteri portföyü & sözleşmesi gönderir, yalnız kendi komisyonunu görür, yetkili tablolarda satır değiştirir.',
     role: 'employee',
-    perms: { ...EMPTY_PERMS, canViewDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
+    perms: { ...EMPTY_PERMS, canViewDeals: true, canSubmitDeals: true, canViewTasks: true, canUpdateOwnTasks: true, canViewTables: true, canEditTables: true, canViewDocs: true, canViewFiles: true },
   },
   accountant: {
     label: 'Muhasebeci',
@@ -260,6 +268,8 @@ const EMPLOYEE_LOCKED: (keyof Permissions)[] = [
   'canViewReports',
   'canViewFinancials',
   'canManageDeals',
+  'canViewCommissions',
+  'canManageCommissions',
   'canViewCosts',
   'canManageCosts',
   'canManageTasks',
@@ -331,7 +341,10 @@ export function isAdmin(u: User | null): boolean {
 }
 
 export const canSeeFinancials = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewFinancials)
-export const canSeeDeals = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewDeals || u?.permissions.canManageDeals)
+export const canSeeDeals = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewDeals || u?.permissions.canSubmitDeals || u?.permissions.canManageDeals || u?.permissions.canViewCommissions)
+export const canSubmitDeals = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canSubmitDeals || u?.permissions.canManageDeals)
+export const canSeeCommissions = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewCommissions || u?.permissions.canManageCommissions)
+export const canManageCommissions = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canManageCommissions)
 export const canSeeCosts = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewCosts || u?.permissions.canManageCosts)
 export const canSeeTasks = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewTasks || u?.permissions.canUpdateOwnTasks || u?.permissions.canManageTasks)
 export const canSeeTables = (u: User | null) => isAdmin(u) || Boolean(u?.permissions.canViewTables || u?.permissions.canEditTables || u?.permissions.canCreateTables)

@@ -14,7 +14,8 @@ import (
 
 func (s *Server) handleListDeals(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
-	if user.Role != models.RoleAdmin && !user.Permissions.CanViewDeals && !user.Permissions.CanManageDeals {
+	if user.Role != models.RoleAdmin &&
+		!user.Permissions.CanViewDeals && !user.Permissions.CanSubmitDeals && !user.Permissions.CanManageDeals && !user.Permissions.CanViewCommissions {
 		writeError(w, http.StatusForbidden, "Anlaşmaları görüntüleme yetkiniz yok")
 		return
 	}
@@ -23,19 +24,12 @@ func (s *Server) handleListDeals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Anlaşmalar alınamadı")
 		return
 	}
+	allUsers, _ := s.store.ListUsers(r.Context())
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.Deal{}
 	for _, d := range deals {
-		rawLv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
-		lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
-		if store.CanView(lv) {
-			d.AccessLevel = lv
-			// Field-Level Security (FLS): mask financial figures from users without CanViewFinancials
-			if user.Role != models.RoleAdmin && !user.Permissions.CanViewFinancials {
-				d.ContractValue = 0
-				d.EstimatedCost = 0
-			}
-			out = append(out, d)
+		if proj, ok := projectDealForUser(user, d, allUsers, partnerships); ok {
+			out = append(out, proj)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -43,8 +37,9 @@ func (s *Server) handleListDeals(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
-	if user.Role != models.RoleAdmin && !user.Permissions.CanManageDeals {
-		writeError(w, http.StatusForbidden, "Anlaşma oluşturma yetkiniz yok")
+	isEmpSubmit := user.Role == models.RoleEmployee
+	if user.Role != models.RoleAdmin && !user.Permissions.CanManageDeals && !user.Permissions.CanSubmitDeals {
+		writeError(w, http.StatusForbidden, "Anlaşma veya müşteri portföyü gönderme yetkiniz yok")
 		return
 	}
 	var body models.Deal
@@ -83,45 +78,147 @@ func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 	if body.Status == "" {
 		body.Status = "active"
 	}
+	if body.ContractValue < 0 {
+		body.ContractValue = 0
+	}
+	if body.EstimatedCost < 0 {
+		body.EstimatedCost = 0
+	}
+
 	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
 	if !ok {
 		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına anlaşma eklenemez")
 		return
 	}
 
+	contractFileID := security.CleanText(body.ContractFileID, 64)
+	contractFileName := security.CleanText(body.ContractFileName, 180)
+	if contractFileID != "" {
+		pf, _ := s.store.GetPortalFile(r.Context(), contractFileID)
+		if pf == nil || (cid != "" && pf.CompanyID != "" && pf.CompanyID != cid && user.Role != models.RoleAdmin) {
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: geçersiz veya başka şirkete ait sözleşme dosyası")
+			return
+		}
+		if contractFileName == "" {
+			contractFileName = pf.OriginalName
+		}
+	}
+
+	approvalStatus := "approved"
+	approvedBy := user.ID
+	approvedAt := &now
+	salespersonID := security.CleanText(body.SalespersonID, 64)
+	commRate := 0.0
+	commMonths := body.CommissionMonths
+	if commMonths <= 0 {
+		commMonths = body.DurationMonths
+	}
+	commBase := "revenue"
+	if body.CommissionBase == "profit" {
+		commBase = "profit"
+	}
+	billingCycle := "total"
+	if body.BillingCycle == "monthly" {
+		billingCycle = "monthly"
+	}
+	var mgrSplits []models.ManagerSplit
+
+	if isEmpSubmit || (!user.Permissions.CanManageDeals && user.Role != models.RoleAdmin) {
+		approvalStatus = "pending"
+		approvedBy = ""
+		approvedAt = nil
+		salespersonID = user.ID
+		commRate = 0
+		body.EstimatedCost = 0
+		cleanACL = models.AccessRule{
+			Scope:      "restricted",
+			CompanyIDs: []string{cid},
+			UserAccess: map[string]string{user.ID: "view"},
+			RoleAccess: map[string]string{
+				string(models.RoleManager):          "manage",
+				string(models.RoleAssistantManager): "edit",
+				string(models.RoleAccountant):       "view",
+			},
+		}
+	} else {
+		if salespersonID != "" {
+			spUser, _ := s.store.GetUserByID(r.Context(), salespersonID)
+			if spUser == nil || !s.userInActorScope(r.Context(), user, spUser) {
+				writeError(w, http.StatusForbidden, "Seçilen satış personeli yetki kapsamınız dışında")
+				return
+			}
+			if cleanACL.UserAccess == nil {
+				cleanACL.UserAccess = map[string]string{}
+			}
+			cleanACL.UserAccess[salespersonID] = "view"
+		}
+		if canManageDealCommissions(user) {
+			if body.CommissionRate >= 0 && body.CommissionRate <= 100 {
+				commRate = math.Round(body.CommissionRate*100) / 100
+			}
+			if len(body.ManagerSplits) > 0 {
+				validated, err := s.validateManagerSplits(r.Context(), user, body.ManagerSplits)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				mgrSplits = validated
+			}
+		}
+	}
+
 	d := &models.Deal{
-		ID:             uuid.NewString(),
-		Folder:         security.CleanText(body.Folder, 80),
-		CompanyID:      cid,
-		PartnershipID:  security.CleanText(body.PartnershipID, 64),
-		BusinessName:   body.BusinessName,
-		ContactName:    security.CleanText(body.ContactName, 120),
-		ContactPhone:   security.CleanText(body.ContactPhone, 50),
-		ContactEmail:   security.CleanText(body.ContactEmail, 120),
-		Address:        security.CleanText(body.Address, 250),
-		DurationMonths: body.DurationMonths,
-		DurationDays:   days,
-		StartAt:        body.StartAt.UTC(),
-		EndAt:          body.EndAt.UTC(),
-		ContractValue:  body.ContractValue,
-		EstimatedCost:  body.EstimatedCost,
-		Currency:       security.CleanText(body.Currency, 10),
-		Status:         security.CleanText(body.Status, 24),
-		Notes:          security.CleanText(body.Notes, 2000),
-		AssignedUserID: security.CleanText(body.AssignedUserID, 64),
-		ACL:            cleanACL,
-		CreatedBy:      user.ID,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:               uuid.NewString(),
+		Folder:           security.CleanText(body.Folder, 80),
+		CompanyID:        cid,
+		PartnershipID:    security.CleanText(body.PartnershipID, 64),
+		BusinessName:     body.BusinessName,
+		Website:          sanitizeURLText(body.Website),
+		Instagram:        security.CleanText(body.Instagram, 120),
+		ContactName:      security.CleanText(body.ContactName, 120),
+		ContactPhone:     security.CleanText(body.ContactPhone, 50),
+		ContactEmail:     security.CleanText(body.ContactEmail, 120),
+		Address:          security.CleanText(body.Address, 250),
+		DurationMonths:   body.DurationMonths,
+		DurationDays:     days,
+		StartAt:          body.StartAt.UTC(),
+		EndAt:            body.EndAt.UTC(),
+		ContractValue:    math.Round(body.ContractValue*100) / 100,
+		EstimatedCost:    math.Round(body.EstimatedCost*100) / 100,
+		Currency:         security.CleanText(body.Currency, 10),
+		Status:           security.CleanText(body.Status, 24),
+		Notes:            security.CleanText(body.Notes, 2000),
+		AssignedUserID:   security.CleanText(body.AssignedUserID, 64),
+		ContractFileID:   contractFileID,
+		ContractFileName: contractFileName,
+		ApprovalStatus:   approvalStatus,
+		ApprovedBy:       approvedBy,
+		ApprovedAt:       approvedAt,
+		SalespersonID:    salespersonID,
+		CommissionBase:   commBase,
+		BillingCycle:     billingCycle,
+		CommissionRate:   commRate,
+		CommissionMonths: commMonths,
+		ManagerSplits:    mgrSplits,
+		ACL:              cleanACL,
+		CreatedBy:        user.ID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	store.EnrichDeal(d)
 	if err := s.store.CreateDeal(r.Context(), d); err != nil {
 		writeError(w, http.StatusInternalServerError, "Anlaşma kaydedilemedi")
 		return
 	}
-	d.AccessLevel = "manage"
-	s.audit(r.Context(), r, user, "create", "deal", d.ID, d.BusinessName)
-	writeJSON(w, http.StatusCreated, d)
+	allUsers, _ := s.store.ListUsers(r.Context())
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	proj, _ := projectDealForUser(user, *d, allUsers, partnerships)
+	action := "create"
+	if approvalStatus == "pending" {
+		action = "deal_submitted"
+	}
+	s.audit(r.Context(), r, user, action, "deal", d.ID, d.BusinessName)
+	writeJSON(w, http.StatusCreated, proj)
 }
 
 func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
@@ -155,15 +252,63 @@ func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
 	}
 	body.CompanyID = cid
 	body.ACL = cleanACL
-	if user.Role != models.RoleAdmin && !user.Permissions.CanViewFinancials {
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewFinancials && !user.Permissions.CanManageCommissions {
 		body.ContractValue = existing.ContractValue
 		body.EstimatedCost = existing.EstimatedCost
+	}
+	if !canManageDealCommissions(user) {
+		body.ApprovalStatus = existing.ApprovalStatus
+		body.ApprovedBy = existing.ApprovedBy
+		body.ApprovedAt = existing.ApprovedAt
+		body.SalespersonID = existing.SalespersonID
+		body.CommissionBase = existing.CommissionBase
+		body.BillingCycle = existing.BillingCycle
+		body.CommissionRate = existing.CommissionRate
+		body.CommissionMonths = existing.CommissionMonths
+		body.ManagerSplits = existing.ManagerSplits
+	} else {
+		if body.ApprovalStatus == "" {
+			body.ApprovalStatus = existing.ApprovalStatus
+		}
+		if body.ApprovalStatus == "approved" && existing.ApprovedAt == nil {
+			now := time.Now().UTC()
+			body.ApprovedBy = user.ID
+			body.ApprovedAt = &now
+		} else {
+			body.ApprovedBy = existing.ApprovedBy
+			body.ApprovedAt = existing.ApprovedAt
+		}
+		if body.SalespersonID != "" {
+			spUser, _ := s.store.GetUserByID(r.Context(), body.SalespersonID)
+			if spUser == nil || !s.userInActorScope(r.Context(), user, spUser) {
+				writeError(w, http.StatusForbidden, "Seçilen personel yetki kapsamınız dışında")
+				return
+			}
+		}
+		if body.CommissionRate < 0 || body.CommissionRate > 100 {
+			writeError(w, http.StatusBadRequest, "Komisyon yüzdesi 0-100 arasında olmalıdır")
+			return
+		}
+		if len(body.ManagerSplits) > 0 {
+			validated, err := s.validateManagerSplits(r.Context(), user, body.ManagerSplits)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			body.ManagerSplits = validated
+		}
+	}
+	if body.ContractFileID == "" {
+		body.ContractFileID = existing.ContractFileID
+		body.ContractFileName = existing.ContractFileName
 	}
 	body.ID = id
 	body.CreatedBy = existing.CreatedBy
 	body.CreatedAt = existing.CreatedAt
 	body.UpdatedAt = time.Now().UTC()
 	body.BusinessName = security.CleanText(body.BusinessName, 160)
+	body.Website = sanitizeURLText(body.Website)
+	body.Instagram = security.CleanText(body.Instagram, 120)
 	body.Folder = security.CleanText(body.Folder, 80)
 	body.ContactName = security.CleanText(body.ContactName, 120)
 	body.ContactPhone = security.CleanText(body.ContactPhone, 50)
@@ -185,9 +330,10 @@ func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Anlaşma güncellenemedi")
 		return
 	}
-	body.AccessLevel = lv
+	allUsers, _ := s.store.ListUsers(r.Context())
+	proj, _ := projectDealForUser(user, body, allUsers, partnerships)
 	s.audit(r.Context(), r, user, "update", "deal", id, body.BusinessName)
-	writeJSON(w, http.StatusOK, body)
+	writeJSON(w, http.StatusOK, proj)
 }
 
 func (s *Server) handleDeleteDeal(w http.ResponseWriter, r *http.Request) {

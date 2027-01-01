@@ -85,11 +85,13 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/unlock", s.requireAuth(s.handleUnlockUser))
 	mux.HandleFunc("POST /api/users/{id}/revoke-sessions", s.requireAuth(s.handleRevokeUserSessions))
 
-	// Deals (İş Bağlama & Anlaşmalar Klasörü)
+	// Deals & Commissions (İş Bağlama, Portföy Gönderimi, Komisyon & Müdür Payı)
 	mux.HandleFunc("GET /api/deals", s.requireAuth(s.handleListDeals))
 	mux.HandleFunc("POST /api/deals", s.requireAuth(s.handleCreateDeal))
 	mux.HandleFunc("PUT /api/deals/{id}", s.requireAuth(s.handleUpdateDeal))
+	mux.HandleFunc("PUT /api/deals/{id}/commission", s.requireAuth(s.handleUpdateDealCommission))
 	mux.HandleFunc("DELETE /api/deals/{id}", s.requireAuth(s.handleDeleteDeal))
+	mux.HandleFunc("GET /api/commissions/summary", s.requireAuth(s.handleCommissionSummary))
 
 	// Costs (Maliyet Tablosu)
 	mux.HandleFunc("GET /api/costs", s.requireAuth(s.handleListCosts))

@@ -214,3 +214,20 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_users_department ON users(department);
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_groups_department ON groups(department);
+
+-- Sales Portfolio, Contract Portal Link, Commission & Manager Profit Split Migrations (idempotent)
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS website TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS instagram TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS contract_file_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS contract_file_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'approved';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS approved_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS salesperson_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS commission_base TEXT NOT NULL DEFAULT 'revenue';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS billing_cycle TEXT NOT NULL DEFAULT 'total';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS commission_rate NUMERIC(6,2) NOT NULL DEFAULT 0;
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS commission_months INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS manager_splits JSONB NOT NULL DEFAULT '[]'::jsonb;
+CREATE INDEX IF NOT EXISTS idx_deals_salesperson_id ON deals(salesperson_id);
+CREATE INDEX IF NOT EXISTS idx_deals_approval_status ON deals(approval_status);

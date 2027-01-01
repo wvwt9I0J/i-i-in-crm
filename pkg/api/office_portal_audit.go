@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"bdy-crm/pkg/models"
@@ -217,9 +218,22 @@ func (s *Server) handleListPortalFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func isAllowedContractMIME(mime string) bool {
+	m := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	switch m {
+	case "application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
-	if user.Role != models.RoleAdmin && !user.Permissions.CanManageFiles {
+	purpose := strings.TrimSpace(strings.ToLower(r.FormValue("purpose")))
+	isContractUpload := purpose == "contract"
+	canContractSubmit := isContractUpload && (user.Permissions.CanSubmitDeals || user.Permissions.CanManageDeals)
+	if user.Role != models.RoleAdmin && !user.Permissions.CanManageFiles && !canContractSubmit {
 		writeError(w, http.StatusForbidden, "Dosya yükleme yetkiniz yok")
 		return
 	}
@@ -245,6 +259,10 @@ func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Güvenlik duvarı: bu dosya türüne izin verilmiyor")
 		return
 	}
+	if isContractUpload && !isAllowedContractMIME(mimeType) {
+		writeError(w, http.StatusBadRequest, "Sözleşme dosyası yalnızca PDF veya fotoğraf (JPG/PNG/WebP) olmalıdır")
+		return
+	}
 	alreadyZipped := r.FormValue("compressed") == "true"
 
 	raw, err := io.ReadAll(io.LimitReader(file, s.cfg.PortalMaxUploadBytes+1))
@@ -263,10 +281,32 @@ func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
 	if aclStr := r.FormValue("acl"); aclStr != "" {
 		_ = json.Unmarshal([]byte(aclStr), &acl)
 	}
+	if isContractUpload {
+		ownerID := strings.TrimSpace(r.FormValue("salespersonId"))
+		if ownerID == "" || user.Role == models.RoleEmployee {
+			ownerID = user.ID
+		}
+		ua := map[string]string{user.ID: "view"}
+		if ownerID != "" {
+			ua[ownerID] = "view"
+		}
+		acl = models.AccessRule{
+			Scope:      "restricted",
+			UserAccess: ua,
+			RoleAccess: map[string]string{
+				string(models.RoleManager):          "manage",
+				string(models.RoleAssistantManager): "view",
+				string(models.RoleAccountant):       "view",
+			},
+		}
+	}
 	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(r.FormValue("companyId"), 64), acl)
 	if !ok {
 		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin portal alanına dosya yüklenemez")
 		return
+	}
+	if isContractUpload && cid != "" && len(cleanACL.CompanyIDs) == 0 {
+		cleanACL.CompanyIDs = []string{cid}
 	}
 
 	folder := security.CleanText(r.FormValue("folder"), 80)
@@ -308,7 +348,12 @@ func (s *Server) handlePortalStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := portalEffectiveAccess(user, *meta, partnerships)
+	rawLv := store.EvaluateAccess(user, meta.CompanyID, meta.UploadedBy, meta.ACL, partnerships)
+	canReadFile := user.Permissions.CanViewFiles || user.Permissions.CanManageFiles ||
+		meta.UploadedBy == user.ID ||
+		(meta.ACL.UserAccess != nil && meta.ACL.UserAccess[user.ID] != "") ||
+		(meta.Folder == "Sözleşmeler" && (user.Permissions.CanViewDeals || user.Permissions.CanManageDeals || user.Permissions.CanViewCommissions))
+	lv := store.EffectiveLevel(user, rawLv, canReadFile, user.Permissions.CanManageFiles, user.Permissions.CanManageFiles)
 	if !store.CanView(lv) {
 		writeError(w, http.StatusForbidden, "Bu dosyaya erişim yetkiniz yok")
 		return

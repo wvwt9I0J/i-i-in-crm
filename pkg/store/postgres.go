@@ -331,26 +331,32 @@ func (s *PostgresStore) DeleteGroup(ctx context.Context, id string) error {
 	return err
 }
 
+const dealSelectCols = `id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, manager_splits, acl, created_by, created_at, updated_at`
+
 func scanDeal(row pgx.Row) (*models.Deal, error) {
 	var d models.Deal
-	var aclB []byte
+	var aclB, splitsB []byte
 	err := row.Scan(
-		&d.ID, &d.Folder, &d.CompanyID, &d.PartnershipID, &d.BusinessName,
+		&d.ID, &d.Folder, &d.CompanyID, &d.PartnershipID, &d.BusinessName, &d.Website, &d.Instagram,
 		&d.ContactName, &d.ContactPhone, &d.ContactEmail, &d.Address,
 		&d.DurationMonths, &d.DurationDays, &d.StartAt, &d.EndAt,
 		&d.ContractValue, &d.EstimatedCost, &d.Currency, &d.Status, &d.Notes,
-		&d.AssignedUserID, &aclB, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
+		&d.AssignedUserID, &d.ContractFileID, &d.ContractFileName,
+		&d.ApprovalStatus, &d.ApprovedBy, &d.ApprovedAt,
+		&d.SalespersonID, &d.CommissionBase, &d.BillingCycle, &d.CommissionRate, &d.CommissionMonths,
+		&splitsB, &aclB, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(aclB, &d.ACL)
+	_ = json.Unmarshal(splitsB, &d.ManagerSplits)
 	EnrichDeal(&d)
 	return &d, nil
 }
 
 func (s *PostgresStore) ListDeals(ctx context.Context) ([]models.Deal, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, folder, company_id, partnership_id, business_name, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, acl, created_by, created_at, updated_at FROM deals ORDER BY end_at ASC`)
+	rows, err := s.pool.Query(ctx, `SELECT `+dealSelectCols+` FROM deals ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +373,7 @@ func (s *PostgresStore) ListDeals(ctx context.Context) ([]models.Deal, error) {
 }
 
 func (s *PostgresStore) GetDeal(ctx context.Context, id string) (*models.Deal, error) {
-	row := s.pool.QueryRow(ctx, `SELECT id, folder, company_id, partnership_id, business_name, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, acl, created_by, created_at, updated_at FROM deals WHERE id = $1`, id)
+	row := s.pool.QueryRow(ctx, `SELECT `+dealSelectCols+` FROM deals WHERE id = $1`, id)
 	d, err := scanDeal(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -376,22 +382,34 @@ func (s *PostgresStore) GetDeal(ctx context.Context, id string) (*models.Deal, e
 }
 
 func (s *PostgresStore) CreateDeal(ctx context.Context, d *models.Deal) error {
+	splits := d.ManagerSplits
+	if splits == nil {
+		splits = []models.ManagerSplit{}
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO deals (id, folder, company_id, partnership_id, business_name, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, acl, created_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
-		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
+		INSERT INTO deals (id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, manager_splits, acl, created_by, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)`,
+		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.Website, d.Instagram, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
 		d.DurationMonths, d.DurationDays, d.StartAt, d.EndAt, d.ContractValue, d.EstimatedCost, d.Currency, d.Status, d.Notes,
-		d.AssignedUserID, mustJSON(d.ACL), d.CreatedBy, d.CreatedAt, d.UpdatedAt)
+		d.AssignedUserID, d.ContractFileID, d.ContractFileName, d.ApprovalStatus, d.ApprovedBy, d.ApprovedAt,
+		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, mustJSON(splits),
+		mustJSON(d.ACL), d.CreatedBy, d.CreatedAt, d.UpdatedAt)
 	return err
 }
 
 func (s *PostgresStore) UpdateDeal(ctx context.Context, d *models.Deal) error {
+	splits := d.ManagerSplits
+	if splits == nil {
+		splits = []models.ManagerSplit{}
+	}
 	_, err := s.pool.Exec(ctx, `
-		UPDATE deals SET folder=$2, company_id=$3, partnership_id=$4, business_name=$5, contact_name=$6, contact_phone=$7, contact_email=$8, address=$9, duration_months=$10, duration_days=$11, start_at=$12, end_at=$13, contract_value=$14, estimated_cost=$15, currency=$16, status=$17, notes=$18, assigned_user_id=$19, acl=$20, updated_at=$21
+		UPDATE deals SET folder=$2, company_id=$3, partnership_id=$4, business_name=$5, website=$6, instagram=$7, contact_name=$8, contact_phone=$9, contact_email=$10, address=$11, duration_months=$12, duration_days=$13, start_at=$14, end_at=$15, contract_value=$16, estimated_cost=$17, currency=$18, status=$19, notes=$20, assigned_user_id=$21, contract_file_id=$22, contract_file_name=$23, approval_status=$24, approved_by=$25, approved_at=$26, salesperson_id=$27, commission_base=$28, billing_cycle=$29, commission_rate=$30, commission_months=$31, manager_splits=$32, acl=$33, updated_at=$34
 		WHERE id=$1`,
-		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
+		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.Website, d.Instagram, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
 		d.DurationMonths, d.DurationDays, d.StartAt, d.EndAt, d.ContractValue, d.EstimatedCost, d.Currency, d.Status, d.Notes,
-		d.AssignedUserID, mustJSON(d.ACL), d.UpdatedAt)
+		d.AssignedUserID, d.ContractFileID, d.ContractFileName, d.ApprovalStatus, d.ApprovedBy, d.ApprovedAt,
+		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, mustJSON(splits),
+		mustJSON(d.ACL), d.UpdatedAt)
 	return err
 }
 

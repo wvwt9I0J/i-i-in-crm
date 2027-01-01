@@ -9,8 +9,22 @@ export interface PortalUploadProgress {
   compressMs: number
 }
 
-// Compresses any file into a ZIP package right in the browser before touching the network,
-// then sends it through the Go Portal wall.
+function fastZipLevel(file: File): 0 | 3 {
+  const mime = (file.type || '').toLowerCase()
+  const name = file.name.toLowerCase()
+  // Already-compressed binary formats use instant 0ms Store wrapping; text/PDF/PNG/Office use ultra-fast deflate level 3
+  if (
+    mime.includes('jpeg') || mime.includes('jpg') || mime.includes('webp') || mime.includes('avif') ||
+    mime.includes('mp4') || mime.includes('webm') || mime.includes('mpeg') || mime.includes('zip') ||
+    /\.(jpe?g|webp|avif|mp4|webm|mp3|zip|gz)$/.test(name)
+  ) {
+    return 0
+  }
+  return 3
+}
+
+// Compresses any file into a ZIP package right in the browser with sub-20ms adaptive speed,
+// then sends it through the Go Streaming Portal wall.
 export async function uploadThroughPortal(
   file: File,
   opts: {
@@ -18,6 +32,8 @@ export async function uploadThroughPortal(
     dealId?: string
     folder: string
     acl: AccessRule
+    purpose?: 'contract' | 'general'
+    salespersonId?: string
     onProgress?: (p: PortalUploadProgress) => void
   }
 ): Promise<PortalFile> {
@@ -30,8 +46,8 @@ export async function uploadThroughPortal(
     compressMs: 0,
   })
 
-  // Level 6 gives fast speed + strong savings; already-compressed images/videos stay safely wrapped
-  const zipped = zipSync({ [file.name]: [rawBuf, { level: 6 }] })
+  const level = fastZipLevel(file)
+  const zipped = zipSync({ [file.name]: [rawBuf, { level }] })
   const compressMs = Math.round(performance.now() - t0)
 
   opts.onProgress?.({
@@ -48,6 +64,8 @@ export async function uploadThroughPortal(
   fd.append('compressed', 'true')
   fd.append('companyId', opts.companyId)
   if (opts.dealId) fd.append('dealId', opts.dealId)
+  if (opts.purpose) fd.append('purpose', opts.purpose)
+  if (opts.salespersonId) fd.append('salespersonId', opts.salespersonId)
   fd.append('folder', opts.folder || 'Genel')
   fd.append('acl', JSON.stringify(opts.acl))
 

@@ -14,7 +14,8 @@ import {
   roleLabel,
 } from '../lib/permissions'
 import { HorizontalBreakdown, RevenueCostChart, TaskRingChart } from '../components/Charts'
-import type { AnalyticsData, CostItem, CustomTable, Deal, OfficeDoc, TaskItem } from '../types/crm'
+import { CommissionStatsPanel } from '../components/CommissionStatsPanel'
+import type { AnalyticsData, CommissionSummary, CostItem, CustomTable, Deal, OfficeDoc, TaskItem } from '../types/crm'
 import type { NavTab } from '../components/Layout'
 
 export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => void }) {
@@ -25,6 +26,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
   const [tasks, setTasks] = useState<TaskItem[]>([])
   const [tables, setTables] = useState<CustomTable[]>([])
   const [docs, setDocs] = useState<OfficeDoc[]>([])
+  const [commSummary, setCommSummary] = useState<CommissionSummary | null>(null)
   const [loading, setLoading] = useState(true)
 
   const allowReports = canSeeReports(user)
@@ -38,13 +40,14 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
 
   const load = async () => {
     setLoading(true)
-    const [an, dl, cs, ts, tb, dc] = await Promise.all([
+    const [an, dl, cs, ts, tb, dc, cm] = await Promise.all([
       allowReports ? apiFetch<AnalyticsData>('/api/analytics').catch(() => null) : Promise.resolve(null),
       allowDeals ? apiFetch<Deal[]>('/api/deals').catch(() => []) : Promise.resolve([]),
       allowCosts ? apiFetch<CostItem[]>('/api/costs').catch(() => []) : Promise.resolve([]),
       allowTasks ? apiFetch<TaskItem[]>('/api/tasks').catch(() => []) : Promise.resolve([]),
       allowTables ? apiFetch<CustomTable[]>('/api/tables').catch(() => []) : Promise.resolve([]),
       allowDocs ? apiFetch<OfficeDoc[]>('/api/docs').catch(() => []) : Promise.resolve([]),
+      apiFetch<CommissionSummary>('/api/commissions/summary').catch(() => null),
     ])
     setAnalytics(an)
     setDeals(dl)
@@ -52,6 +55,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
     setTasks(ts)
     setTables(tb)
     setDocs(dc)
+    setCommSummary(cm)
     setLoading(false)
   }
 
@@ -66,8 +70,8 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
   const fDeals = activeCompanyId ? deals.filter((d) => d.companyId === activeCompanyId) : deals
   const fCosts = activeCompanyId ? costs.filter((c) => c.companyId === activeCompanyId) : costs
   const fTasks = activeCompanyId ? tasks.filter((t) => t.companyId === activeCompanyId) : tasks
-  const fTables = activeCompanyId ? tables.filter((t) => !t.companyId || t.companyId === activeCompanyId) : tables
-  const fDocs = activeCompanyId ? docs.filter((d) => !d.companyId || d.companyId === activeCompanyId) : docs
+  const fTables = activeCompanyId ? tables.filter((t) => t.companyId === activeCompanyId || (t.acl?.companyIds || []).includes(activeCompanyId)) : tables
+  const fDocs = activeCompanyId ? docs.filter((d) => d.companyId === activeCompanyId || (d.acl?.companyIds || []).includes(activeCompanyId)) : docs
 
   const compMap = Object.fromEntries(companies.map((c) => [c.id, c.name]))
   const userGroups = groups.filter((g) => (user.groupIds || []).includes(g.id))
@@ -422,6 +426,8 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
               )}
             </section>
           )}
+
+          <CommissionStatsPanel user={user} summary={commSummary} onNavigate={onNavigate} />
         </div>
       )}
     </div>

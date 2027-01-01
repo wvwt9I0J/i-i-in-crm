@@ -833,3 +833,159 @@ func TestMultiTenantSecurityAuditAndWAF(t *testing.T) {
 		}
 	}
 }
+
+func TestCommissionWorkflowPrivacyAndManagerSplit(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	var c03, cDeneme models.Company
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "03 Ajans"}, adminCookies).Body.Bytes(), &c03)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "deneme1"}, adminCookies).Body.Bytes(), &cDeneme)
+
+	// 2 Managers in 03 Ajans (for 50-50 auto split), 1 Assistant Manager, 1 Accountant, 2 Sales Employees, 1 Foreign Manager
+	var mgr1, mgr2, myrd, muh, satis1, satis2, denemeMgr models.User
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "mgr_bir", "displayName": "Müdür Bir", "password": "TestPass123!", "role": "manager", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &mgr1)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "mgr_iki", "displayName": "Müdür İki", "password": "TestPass123!", "role": "manager", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &mgr2)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "myrd_03", "displayName": "Müdür Yrd", "password": "TestPass123!", "role": "assistant_manager", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &myrd)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "muh_03", "displayName": "Muhasebe", "password": "TestPass123!", "role": "accountant", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &muh)
+	s1Perms := models.DefaultPermissions(models.RoleEmployee)
+	s1Perms.CanSubmitDeals = true
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "satis_bir", "displayName": "Satış Bir", "password": "TestPass123!", "role": "employee", "employmentType": "company", "companyIds": []string{c03.ID}, "permissions": s1Perms}, adminCookies).Body.Bytes(), &satis1)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "satis_iki", "displayName": "Satış İki", "password": "TestPass123!", "role": "employee", "employmentType": "company", "companyIds": []string{c03.ID}, "permissions": s1Perms}, adminCookies).Body.Bytes(), &satis2)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "deneme_mgr", "displayName": "Deneme Mgr", "password": "TestPass123!", "role": "manager", "employmentType": "company", "companyIds": []string{cDeneme.ID}}, adminCookies).Body.Bytes(), &denemeMgr)
+
+	mgr1C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "mgr_bir", "password": "TestPass123!"}, nil).Result().Cookies()
+	mgr2C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "mgr_iki", "password": "TestPass123!"}, nil).Result().Cookies()
+	myrdC := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "myrd_03", "password": "TestPass123!"}, nil).Result().Cookies()
+	muhC := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "muh_03", "password": "TestPass123!"}, nil).Result().Cookies()
+	s1C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "satis_bir", "password": "TestPass123!"}, nil).Result().Cookies()
+	s2C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "satis_iki", "password": "TestPass123!"}, nil).Result().Cookies()
+	denC := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "deneme_mgr", "password": "TestPass123!"}, nil).Result().Cookies()
+
+	// 1. satis1 uploads a contract PDF through the ultra-fast Go ZIP Portal (purpose=contract)
+	var mb bytes.Buffer
+	mw := multipart.NewWriter(&mb)
+	fw, _ := mw.CreateFormFile("file", "sozlesme.pdf")
+	_, _ = fw.Write([]byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"))
+	_ = mw.WriteField("originalName", "musteri-sozlesme.pdf")
+	_ = mw.WriteField("mimeType", "application/pdf")
+	_ = mw.WriteField("compressed", "false")
+	_ = mw.WriteField("purpose", "contract")
+	_ = mw.WriteField("companyId", c03.ID)
+	_ = mw.WriteField("folder", "Sözleşmeler")
+	_ = mw.Close()
+	upReq := httptest.NewRequest("POST", "/api/portal/upload", &mb)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("X-Requested-With", "BDY-CRM")
+	for _, ck := range s1C { upReq.AddCookie(ck) }
+	upRec := httptest.NewRecorder()
+	srv.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("sales employee contract upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var contractFile models.PortalFile
+	_ = json.Unmarshal(upRec.Body.Bytes(), &contractFile)
+
+	// 2. satis1 submits 75,000 TRY / 12-month deal with portfolio + contract PDF (trying to self-approve/self-rate -> server MUST clamp!)
+	subRec := doReq(srv, "POST", "/api/deals", map[string]any{
+		"companyId": c03.ID, "businessName": "Alfa Klinik", "website": "https://alfaklinik.com", "instagram": "@alfaklinik",
+		"durationMonths": 12, "contractValue": 75000, "commissionRate": 50, "approvalStatus": "approved",
+		"contractFileId": contractFile.ID, "contractFileName": contractFile.OriginalName,
+	}, s1C)
+	if subRec.Code != http.StatusCreated {
+		t.Fatalf("sales employee deal submit failed: %d %s", subRec.Code, subRec.Body.String())
+	}
+	var deal1 models.Deal
+	_ = json.Unmarshal(subRec.Body.Bytes(), &deal1)
+	if deal1.ApprovalStatus != "pending" || deal1.CommissionRate != 0 || deal1.SalespersonID != satis1.ID {
+		t.Fatalf("employee submit must force pending + rate=0 + own salespersonId, got %+v", deal1)
+	}
+
+	// 3. PRIVACY WALL: satis2 (coworker) & denemeMgr (foreign company) CANNOT see deal1 or stream contract PDF!
+	var s2Deals, denDeals []models.Deal
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/deals", nil, s2C).Body.Bytes(), &s2Deals)
+	if len(s2Deals) != 0 {
+		t.Fatalf("PRIVACY LEAK! coworker satis2 saw satis1's deal: %+v", s2Deals)
+	}
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/deals", nil, denC).Body.Bytes(), &denDeals)
+	if len(denDeals) != 0 {
+		t.Fatalf("TENANT LEAK! denemeMgr saw 03 Ajans deal: %+v", denDeals)
+	}
+	if r := doReq(srv, "GET", "/api/portal/stream/"+contractFile.ID, nil, s2C); r.Code != http.StatusForbidden {
+		t.Fatalf("PRIVACY LEAK! coworker satis2 streamed satis1's contract PDF: %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/portal/stream/"+contractFile.ID, nil, denC); r.Code != http.StatusForbidden {
+		t.Fatalf("TENANT LEAK! denemeMgr streamed 03 Ajans contract PDF: %d", r.Code)
+	}
+	// Manager, Assistant Manager, Accountant, and owner satis1 CAN stream the contract PDF (2nd hit must be warm cache HIT!)
+	if r := doReq(srv, "GET", "/api/portal/stream/"+contractFile.ID, nil, myrdC); r.Code != http.StatusOK {
+		t.Fatalf("assistant_manager must stream submitted contract PDF: %d", r.Code)
+	}
+	rWarm := doReq(srv, "GET", "/api/portal/stream/"+contractFile.ID, nil, mgr1C)
+	if rWarm.Code != http.StatusOK || rWarm.Header().Get("X-Portal-Cache") != "HIT" {
+		t.Fatalf("manager stream expected 200 + warm cache HIT, got %d cache=%s", rWarm.Code, rWarm.Header().Get("X-Portal-Cache"))
+	}
+
+	// 4. Commission config gate: satis1, myrd (without canManageCommissions), muh (without canManageCommissions), denemeMgr -> ALL 403!
+	for name, cookies := range map[string][]*http.Cookie{"satis1": s1C, "myrd": myrdC, "muh": muhC, "deneme": denC} {
+		if r := doReq(srv, "PUT", "/api/deals/"+deal1.ID+"/commission", map[string]any{"approvalStatus": "approved", "commissionRate": 7}, cookies); r.Code != http.StatusForbidden {
+			t.Fatalf("%s must NOT configure commission (403), got %d", name, r.Code)
+		}
+	}
+
+	// 5. mgr1 approves deal1 & sets 7% commission for 12 months on 75,000 TRY
+	appRec := doReq(srv, "PUT", "/api/deals/"+deal1.ID+"/commission", map[string]any{
+		"approvalStatus": "approved", "contractValue": 75000, "commissionRate": 7, "commissionMonths": 12,
+		"commissionBase": "revenue", "billingCycle": "total", "autoEqualSplit": true,
+	}, mgr1C)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("manager approve/commission failed: %d %s", appRec.Code, appRec.Body.String())
+	}
+	var approved models.Deal
+	_ = json.Unmarshal(appRec.Body.Bytes(), &approved)
+	if approved.EmployeeCommissionTotal != 5250 || approved.EmployeeCommissionMonthly != 437.5 {
+		t.Fatalf("wrong employee commission math: total=%.2f monthly=%.2f", approved.EmployeeCommissionTotal, approved.EmployeeCommissionMonthly)
+	}
+	if approved.ManagerPoolTotal != 69750 || len(approved.ManagerSplits) != 2 || approved.ManagerSplits[0].SharePercent != 50 || approved.ManagerSplits[0].TotalAmount != 34875 {
+		t.Fatalf("wrong 50-50 manager split math: pool=%.2f splits=%+v", approved.ManagerPoolTotal, approved.ManagerSplits)
+	}
+
+	// 6. Verify satis1 sees ONLY own 5,250 TRY (437.50/mo) and ZERO manager splits; Accountant sees rate 7%; mgr2 sees 50% share
+	var s1List []models.Deal
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/deals", nil, s1C).Body.Bytes(), &s1List)
+	if len(s1List) != 1 || s1List[0].EmployeeCommissionTotal != 5250 || len(s1List[0].ManagerSplits) != 0 || s1List[0].ManagerPoolTotal != 0 {
+		t.Fatalf("satis1 projection error: %+v", s1List)
+	}
+	var muhList []models.Deal
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/deals", nil, muhC).Body.Bytes(), &muhList)
+	if len(muhList) != 1 || muhList[0].CommissionRate != 7 || muhList[0].EmployeeCommissionTotal != 5250 {
+		t.Fatalf("accountant must see 7%% / 5250 commission, got %+v", muhList)
+	}
+	var mgr2List []models.Deal
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/deals", nil, mgr2C).Body.Bytes(), &mgr2List)
+	if len(mgr2List) != 1 || mgr2List[0].MyManagerSharePercent != 50 || mgr2List[0].MyManagerShareTotal != 34875 {
+		t.Fatalf("mgr2 must see own 50%% / 34875 share, got %+v", mgr2List)
+	}
+
+	// 7. Direct assignment by manager to satis2 (50,000 TRY, 7% = 3,500 TRY, custom 60/40 manager split) -> strict separation between satis1 & satis2!
+	d2Rec := doReq(srv, "POST", "/api/deals", map[string]any{
+		"companyId": c03.ID, "businessName": "Beta Restoran", "durationMonths": 6, "contractValue": 50000,
+		"salespersonId": satis2.ID, "commissionRate": 7, "commissionMonths": 6,
+		"managerSplits": []map[string]any{
+			{"userId": mgr1.ID, "sharePercent": 60},
+			{"userId": mgr2.ID, "sharePercent": 40},
+		},
+	}, mgr1C)
+	if d2Rec.Code != http.StatusCreated {
+		t.Fatalf("direct manager deal assign failed: %d %s", d2Rec.Code, d2Rec.Body.String())
+	}
+	var s1Sum, s2Sum map[string]any
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/commissions/summary", nil, s1C).Body.Bytes(), &s1Sum)
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/commissions/summary", nil, s2C).Body.Bytes(), &s2Sum)
+	if s1Sum["myTotalCommission"].(float64) != 5250 || s2Sum["myTotalCommission"].(float64) != 3500 {
+		t.Fatalf("employee commission isolation failed: s1=%v s2=%v", s1Sum["myTotalCommission"], s2Sum["myTotalCommission"])
+	}
+	_ = mgr1; _ = mgr2; _ = myrd; _ = muh; _ = denemeMgr
+}
