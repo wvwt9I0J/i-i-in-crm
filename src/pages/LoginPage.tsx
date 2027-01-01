@@ -1,11 +1,12 @@
 import React, { useState } from 'react'
-import { Lock, ShieldCheck } from 'lucide-react'
+import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 
 export function LoginPage() {
   const { login } = useAuth()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [showPass, setShowPass] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -14,7 +15,7 @@ export function LoginPage() {
     setError('')
     setBusy(true)
     try {
-      await login(username.trim(), password)
+      await login(username.trim().replace(/^@+/, ''), password)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Giriş yapılamadı')
     } finally {
@@ -46,7 +47,7 @@ export function LoginPage() {
               autoComplete="username"
               required
               className="crm-input"
-              placeholder="Kullanıcı adınız"
+              placeholder="Örn: deniz03ceo (@ olmadan)"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
@@ -54,15 +55,25 @@ export function LoginPage() {
 
           <div>
             <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">Şifre</label>
-            <input
-              type="password"
-              autoComplete="current-password"
-              required
-              className="crm-input"
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
+            <div className="relative">
+              <input
+                type={showPass ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                className="crm-input !pr-10"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass(!showPass)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-subtle)] hover:text-[var(--text)] cursor-pointer"
+                aria-label={showPass ? 'Şifreyi gizle' : 'Şifreyi göster'}
+              >
+                {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
           </div>
 
           {error && (

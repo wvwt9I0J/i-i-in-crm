@@ -20,7 +20,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username := strings.TrimSpace(body.Username)
+	username := strings.TrimPrefix(strings.TrimSpace(body.Username), "@")
 	ip := security.ClientIP(r)
 	if !s.loginLimiter.Allow("ip:"+ip) || !s.loginLimiter.Allow("user:"+strings.ToLower(username)) {
 		s.audit(r.Context(), r, nil, "login_rate_limited", "auth", "", "username="+username)
