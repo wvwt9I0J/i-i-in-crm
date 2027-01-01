@@ -25,6 +25,11 @@ type Store interface {
 	UpdateUser(ctx context.Context, u *models.User) error
 	DeleteUser(ctx context.Context, id string) error
 	UpdateUserLastLogin(ctx context.Context, id string, t time.Time) error
+	RecordFailedLogin(ctx context.Context, id string, maxAttempts int, lockDuration time.Duration) (int, *time.Time, error)
+	RecordSuccessLogin(ctx context.Context, id string, t time.Time) error
+	UnlockUser(ctx context.Context, id string) error
+	IncrementTokenVersion(ctx context.Context, id string) error
+	CheckLoginRateLimit(ctx context.Context, bucketKey string, limit int, window time.Duration) (bool, error)
 	UpdateUserPreferences(ctx context.Context, id string, prefs models.UserPreferences) error
 
 	ListCompanies(ctx context.Context) ([]models.Company, error)
@@ -135,6 +140,7 @@ func BuildAdminUser(cfg *config.Config) (*models.User, error) {
 		Permissions:    models.DefaultPermissions(models.RoleAdmin),
 		Preferences:    models.DefaultPreferences(),
 		IsActive:       true,
+		TokenVersion:   1,
 		CreatedBy:      "system",
 		CreatedAt:      time.Now().UTC(),
 	}, nil

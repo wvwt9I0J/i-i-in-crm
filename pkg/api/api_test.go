@@ -201,3 +201,73 @@ func TestFullCRMWorkflowAndSecurity(t *testing.T) {
 		t.Fatalf("portal decompressed bytes mismatch: got %d want %d", streamRec.Body.Len(), len(originalPayload))
 	}
 }
+
+func TestHardenedAuthLockoutAndRevocation(t *testing.T) {
+	srv := setupTestServer(t)
+
+	// Login as admin and create a test user
+	adminRec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil)
+	adminCookies := adminRec.Result().Cookies()
+
+	uRec := doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "lock_test", "password": "StrongPass99!", "displayName": "Lock Test",
+		"role": "employee", "employmentType": "company",
+	}, adminCookies)
+	if uRec.Code != http.StatusCreated {
+		t.Fatalf("create user failed: %d", uRec.Code)
+	}
+	var usr models.User
+	_ = json.Unmarshal(uRec.Body.Bytes(), &usr)
+
+	// 5 wrong passwords -> 5th locks account with 423 Locked
+	for i := 1; i <= 5; i++ {
+		rec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+			"username": "lock_test", "password": "WrongPassword!",
+		}, nil)
+		if i < 5 && rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i, rec.Code)
+		}
+		if i == 5 && rec.Code != http.StatusLocked {
+			t.Fatalf("attempt 5 expected 423 Locked, got %d", rec.Code)
+		}
+	}
+
+	// Even with correct password while locked -> still 423
+	lockedRec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "lock_test", "password": "StrongPass99!",
+	}, nil)
+	if lockedRec.Code != http.StatusLocked {
+		t.Fatalf("expected 423 while locked, got %d", lockedRec.Code)
+	}
+
+	// Admin unlocks account -> login succeeds
+	unRec := doReq(srv, "POST", "/api/users/"+usr.ID+"/unlock", nil, adminCookies)
+	if unRec.Code != http.StatusOK {
+		t.Fatalf("unlock failed: %d", unRec.Code)
+	}
+	okRec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "lock_test", "password": "StrongPass99!",
+	}, nil)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after unlock, got %d", okRec.Code)
+	}
+	userCookies := okRec.Result().Cookies()
+
+	// Session works before revoke
+	me1 := doReq(srv, "GET", "/api/auth/me", nil, userCookies)
+	if me1.Code != http.StatusOK {
+		t.Fatalf("expected 200 before revoke, got %d", me1.Code)
+	}
+
+	// Admin revokes sessions -> old cookie immediately rejected with 401
+	revRec := doReq(srv, "POST", "/api/users/"+usr.ID+"/revoke-sessions", nil, adminCookies)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("revoke failed: %d", revRec.Code)
+	}
+	me2 := doReq(srv, "GET", "/api/auth/me", nil, userCookies)
+	if me2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after session revoke, got %d", me2.Code)
+	}
+}

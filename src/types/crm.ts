@@ -47,6 +47,9 @@ export interface User {
   permissions: Permissions
   preferences: UserPreferences
   isActive: boolean
+  failedAttempts?: number
+  lockedUntil?: string
+  tokenVersion?: number
   createdBy: string
   createdAt: string
   lastLoginAt?: string
@@ -62,6 +65,9 @@ export interface Company {
   phone: string
   notes: string
   isActive: boolean
+  failedAttempts?: number
+  lockedUntil?: string
+  tokenVersion?: number
   createdAt: string
 }
 

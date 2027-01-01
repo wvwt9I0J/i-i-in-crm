@@ -149,16 +149,71 @@ func (s *LocalStore) DeleteUser(ctx context.Context, id string) error {
 }
 
 func (s *LocalStore) UpdateUserLastLogin(ctx context.Context, id string, t time.Time) error {
+	return s.RecordSuccessLogin(ctx, id, t)
+}
+
+func (s *LocalStore) RecordFailedLogin(ctx context.Context, id string, maxAttempts int, lockDuration time.Duration) (int, *time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Users {
+		if s.data.Users[i].ID == id {
+			s.data.Users[i].FailedAttempts++
+			if s.data.Users[i].FailedAttempts >= maxAttempts {
+				lu := time.Now().UTC().Add(lockDuration)
+				s.data.Users[i].LockedUntil = &lu
+			}
+			_ = s.saveLocked()
+			return s.data.Users[i].FailedAttempts, s.data.Users[i].LockedUntil, nil
+		}
+	}
+	return 0, nil, nil
+}
+
+func (s *LocalStore) RecordSuccessLogin(ctx context.Context, id string, t time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.data.Users {
 		if s.data.Users[i].ID == id {
 			tt := t
+			s.data.Users[i].FailedAttempts = 0
+			s.data.Users[i].LockedUntil = nil
 			s.data.Users[i].LastLoginAt = &tt
 			return s.saveLocked()
 		}
 	}
 	return nil
+}
+
+func (s *LocalStore) UnlockUser(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Users {
+		if s.data.Users[i].ID == id {
+			s.data.Users[i].FailedAttempts = 0
+			s.data.Users[i].LockedUntil = nil
+			return s.saveLocked()
+		}
+	}
+	return nil
+}
+
+func (s *LocalStore) IncrementTokenVersion(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Users {
+		if s.data.Users[i].ID == id {
+			if s.data.Users[i].TokenVersion <= 0 {
+				s.data.Users[i].TokenVersion = 1
+			}
+			s.data.Users[i].TokenVersion++
+			return s.saveLocked()
+		}
+	}
+	return nil
+}
+
+func (s *LocalStore) CheckLoginRateLimit(ctx context.Context, bucketKey string, limit int, window time.Duration) (bool, error) {
+	return true, nil
 }
 
 func (s *LocalStore) UpdateUserPreferences(ctx context.Context, id string, prefs models.UserPreferences) error {

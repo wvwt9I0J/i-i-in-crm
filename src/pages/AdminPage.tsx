@@ -460,8 +460,17 @@ export function AdminPage() {
                 {users.map((u) => (
                   <tr key={u.id}>
                     <td>
-                      <div className="font-medium text-sm">{u.displayName}</div>
-                      <div className="text-xs font-mono-num text-[var(--text-subtle)]">@{u.username} {u.title && `· ${u.title}`}</div>
+                      <div className="font-medium text-sm flex items-center gap-2">
+                        <span>{u.displayName}</span>
+                        {u.lockedUntil && new Date(u.lockedUntil).getTime() > Date.now() && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}>
+                            Kilitli
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs font-mono-num text-[var(--text-subtle)]">
+                        Kullanıcı adı: <strong>{u.username}</strong> {u.title && `· ${u.title}`}
+                      </div>
                     </td>
                     <td className="text-xs">
                       <div className="font-medium">{u.role === 'admin' ? 'Yönetici' : u.role === 'manager' ? 'Müdür' : 'Eleman'}</div>
@@ -476,6 +485,22 @@ export function AdminPage() {
                     <td className="text-right whitespace-nowrap">
                       {u.id !== user?.id && (isAdmin || u.role !== 'admin') && (
                         <>
+                          {u.lockedUntil && new Date(u.lockedUntil).getTime() > Date.now() && (
+                            <button
+                              onClick={async () => { await apiFetch(`/api/users/${u.id}/unlock`, { method: 'POST' }); await refreshWorkspace(); flash('Hesap kilidi kaldırıldı.') }}
+                              className="crm-btn crm-btn-ghost !py-1 !px-2 text-xs"
+                              style={{ color: 'var(--ok)' }}
+                            >
+                              Kilidi Aç
+                            </button>
+                          )}
+                          <button
+                            onClick={async () => { await apiFetch(`/api/users/${u.id}/revoke-sessions`, { method: 'POST' }); flash(`${u.username} tüm oturumları kapatıldı.`) }}
+                            className="crm-btn crm-btn-ghost !py-1 !px-2 text-xs"
+                            title="Tüm aktif oturumları anında sonlandır"
+                          >
+                            Oturum Kapat
+                          </button>
                           <button onClick={() => startEditUser(u)} className="crm-btn crm-btn-ghost !py-1 !px-2 text-xs">Düzenle</button>
                           <button
                             onClick={async () => { if (confirm(`${u.username} silinsin mi?`)) { await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' }); refreshWorkspace() } }}

@@ -134,6 +134,9 @@ type User struct {
 	Permissions    Permissions     `json:"permissions"`
 	Preferences    UserPreferences `json:"preferences"`
 	IsActive       bool            `json:"isActive"`
+	FailedAttempts int             `json:"failedAttempts"`
+	LockedUntil    *time.Time      `json:"lockedUntil,omitempty"`
+	TokenVersion   int             `json:"tokenVersion"`
 	CreatedBy      string          `json:"createdBy"`
 	CreatedAt      time.Time       `json:"createdAt"`
 	LastLoginAt    *time.Time      `json:"lastLoginAt,omitempty"`

@@ -75,7 +75,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	err := row.Scan(
 		&u.ID, &u.Username, &u.PasswordHash, &u.DisplayName, &u.Title,
 		&u.Role, &u.EmploymentType, &compB, &grpB, &permB, &prefB,
-		&u.IsActive, &u.CreatedBy, &u.CreatedAt, &u.LastLoginAt,
+		&u.IsActive, &u.FailedAttempts, &u.LockedUntil, &u.TokenVersion, &u.CreatedBy, &u.CreatedAt, &u.LastLoginAt,
 	)
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 }
 
 func (s *PostgresStore) ListUsers(ctx context.Context) ([]models.User, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, created_by, created_at, last_login_at FROM users ORDER BY created_at ASC`)
+	rows, err := s.pool.Query(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context) ([]models.User, error) {
 }
 
 func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (*models.User, error) {
-	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, created_by, created_at, last_login_at FROM users WHERE id = $1`, id)
+	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE id = $1`, id)
 	u, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -123,7 +123,7 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (*models.Use
 }
 
 func (s *PostgresStore) GetUserByUsername(ctx context.Context, username string) (*models.User, error) {
-	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, created_by, created_at, last_login_at FROM users WHERE LOWER(username) = LOWER($1)`, username)
+	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE LOWER(username) = LOWER($1)`, username)
 	u, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -142,11 +142,15 @@ func (s *PostgresStore) CreateUser(ctx context.Context, u *models.User) error {
 }
 
 func (s *PostgresStore) UpdateUser(ctx context.Context, u *models.User) error {
+	ver := u.TokenVersion
+	if ver <= 0 {
+		ver = 1
+	}
 	_, err := s.pool.Exec(ctx, `
-		UPDATE users SET display_name=$2, title=$3, role=$4, employment_type=$5, company_ids=$6, group_ids=$7, permissions=$8, is_active=$9, password_hash=$10
+		UPDATE users SET display_name=$2, title=$3, role=$4, employment_type=$5, company_ids=$6, group_ids=$7, permissions=$8, is_active=$9, password_hash=$10, token_version=$11
 		WHERE id=$1`,
 		u.ID, u.DisplayName, u.Title, string(u.Role), u.EmploymentType,
-		mustJSON(u.CompanyIDs), mustJSON(u.GroupIDs), mustJSON(u.Permissions), u.IsActive, u.PasswordHash)
+		mustJSON(u.CompanyIDs), mustJSON(u.GroupIDs), mustJSON(u.Permissions), u.IsActive, u.PasswordHash, ver)
 	return err
 }
 
@@ -158,6 +162,55 @@ func (s *PostgresStore) DeleteUser(ctx context.Context, id string) error {
 func (s *PostgresStore) UpdateUserLastLogin(ctx context.Context, id string, t time.Time) error {
 	_, err := s.pool.Exec(ctx, `UPDATE users SET last_login_at = $2 WHERE id = $1`, id, t)
 	return err
+}
+
+func (s *PostgresStore) RecordFailedLogin(ctx context.Context, id string, maxAttempts int, lockDuration time.Duration) (int, *time.Time, error) {
+	lockUntil := time.Now().UTC().Add(lockDuration)
+	var attempts int
+	var locked *time.Time
+	err := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET failed_attempts = failed_attempts + 1,
+		    locked_until = CASE WHEN failed_attempts + 1 >= $2 THEN $3 ELSE locked_until END
+		WHERE id = $1
+		RETURNING failed_attempts, locked_until`,
+		id, maxAttempts, lockUntil,
+	).Scan(&attempts, &locked)
+	return attempts, locked, err
+}
+
+func (s *PostgresStore) RecordSuccessLogin(ctx context.Context, id string, t time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = $2 WHERE id = $1`, id, t)
+	return err
+}
+
+func (s *PostgresStore) UnlockUser(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = $1`, id)
+	return err
+}
+
+func (s *PostgresStore) IncrementTokenVersion(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET token_version = token_version + 1 WHERE id = $1`, id)
+	return err
+}
+
+func (s *PostgresStore) CheckLoginRateLimit(ctx context.Context, bucketKey string, limit int, window time.Duration) (bool, error) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-window)
+	var attempts int
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO auth_rate_limits (bucket_key, attempts, window_start)
+		VALUES ($1, 1, $2)
+		ON CONFLICT (bucket_key) DO UPDATE SET
+			attempts = CASE WHEN auth_rate_limits.window_start < $3 THEN 1 ELSE auth_rate_limits.attempts + 1 END,
+			window_start = CASE WHEN auth_rate_limits.window_start < $3 THEN $2 ELSE auth_rate_limits.window_start END
+		RETURNING attempts`,
+		bucketKey, now, cutoff,
+	).Scan(&attempts)
+	if err != nil {
+		return true, err
+	}
+	return attempts <= limit, nil
 }
 
 func (s *PostgresStore) UpdateUserPreferences(ctx context.Context, id string, prefs models.UserPreferences) error {

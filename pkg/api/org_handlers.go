@@ -388,6 +388,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		Permissions:    perms,
 		Preferences:    models.DefaultPreferences(),
 		IsActive:       true,
+		TokenVersion:   1,
 		CreatedBy:      actor.ID,
 		CreatedAt:      time.Now().UTC(),
 	}
@@ -455,6 +456,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if body.IsActive != nil && target.ID != actor.ID {
 		target.IsActive = *body.IsActive
 	}
+	revoke := false
+	if body.IsActive != nil && !*body.IsActive {
+		revoke = true
+	}
 	if body.NewPassword != "" {
 		hash, err := security.HashPassword(body.NewPassword)
 		if err != nil {
@@ -462,6 +467,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target.PasswordHash = hash
+		revoke = true
+	}
+	if target.TokenVersion <= 0 {
+		target.TokenVersion = 1
+	}
+	if revoke {
+		target.TokenVersion++
 	}
 	if err := s.store.UpdateUser(r.Context(), target); err != nil {
 		writeError(w, http.StatusInternalServerError, "Kullanıcı güncellenemedi")
@@ -496,5 +508,49 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), r, actor, "delete", "user", id, target.Username)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleUnlockUser(w http.ResponseWriter, r *http.Request) {
+	actor := security.UserFromContext(r.Context())
+	if actor.Role != models.RoleAdmin && !actor.Permissions.CanManageUsers {
+		writeError(w, http.StatusForbidden, "Yetkisiz işlem")
+		return
+	}
+	id := r.PathValue("id")
+	target, _ := s.store.GetUserByID(r.Context(), id)
+	if target == nil {
+		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
+		return
+	}
+	if err := s.store.UnlockUser(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "Kilit kaldırılamadı")
+		return
+	}
+	s.audit(r.Context(), r, actor, "unlock_user", "user", id, target.Username)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRevokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	actor := security.UserFromContext(r.Context())
+	if actor.Role != models.RoleAdmin && !actor.Permissions.CanManageUsers {
+		writeError(w, http.StatusForbidden, "Yetkisiz işlem")
+		return
+	}
+	id := r.PathValue("id")
+	target, _ := s.store.GetUserByID(r.Context(), id)
+	if target == nil {
+		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
+		return
+	}
+	if target.Role == models.RoleAdmin && actor.Role != models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Yönetici oturumu sonlandırılamaz")
+		return
+	}
+	if err := s.store.IncrementTokenVersion(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "Oturumlar sonlandırılamadı")
+		return
+	}
+	s.audit(r.Context(), r, actor, "revoke_sessions", "user", id, target.Username)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -15,7 +15,7 @@ export function LoginPage() {
     setError('')
     setBusy(true)
     try {
-      await login(username.trim().replace(/^@+/, ''), password)
+      await login(username.trim(), password)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Giriş yapılamadı')
     } finally {
@@ -35,7 +35,7 @@ export function LoginPage() {
           </div>
           <h1 className="text-2xl font-semibold tracking-tight">Hesabınıza Giriş Yapın</h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Şirket, ortaklık ve klasman yetkilerinize göre çalışma alanınız otomatik yüklenir.
+            Tanımlı kullanıcı adınız ve şifreniz ile güvenli giriş yapın.
           </p>
         </div>
 
@@ -45,9 +45,11 @@ export function LoginPage() {
             <input
               type="text"
               autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               required
-              className="crm-input"
-              placeholder="Örn: deniz03ceo (@ olmadan)"
+              className="crm-input font-mono-num"
+              placeholder="Kullanıcı adınız"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
@@ -90,7 +92,7 @@ export function LoginPage() {
 
         <div className="mt-8 pt-5 border-t border-[var(--line)] flex items-center gap-2 text-xs text-[var(--text-subtle)]">
           <ShieldCheck size={14} />
-          <span>Go Güvenlik Duvarı · HttpOnly Oturum · SQL Enjeksiyon Koruması</span>
+          <span>Postgres Kilit Koruması · Bcrypt · HttpOnly Oturum</span>
         </div>
       </div>
     </div>

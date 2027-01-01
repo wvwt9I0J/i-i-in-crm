@@ -13,18 +13,24 @@ import (
 const SessionCookieName = "bdy_crm_session"
 
 type Claims struct {
-	UserID   string      `json:"uid"`
-	Username string      `json:"usr"`
-	Role     models.Role `json:"rol"`
+	UserID       string      `json:"uid"`
+	Username     string      `json:"usr"`
+	Role         models.Role `json:"rol"`
+	TokenVersion int         `json:"ver"`
 	jwt.RegisteredClaims
 }
 
 func SignToken(secret []byte, user *models.User, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
+	ver := user.TokenVersion
+	if ver <= 0 {
+		ver = 1
+	}
 	claims := Claims{
-		UserID:   user.ID,
-		Username: user.Username,
-		Role:     user.Role,
+		UserID:       user.ID,
+		Username:     user.Username,
+		Role:         user.Role,
+		TokenVersion: ver,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    "bdy-crm",
 			Subject:   user.ID,
@@ -42,7 +48,7 @@ func VerifyToken(secret []byte, tokenStr string) (*Claims, error) {
 			return nil, errors.New("unexpected signing method")
 		}
 		return secret, nil
-	})
+	}, jwt.WithIssuer("bdy-crm"), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -10,40 +14,103 @@ import (
 	"bdy-crm/pkg/store"
 )
 
+const (
+	maxLoginFailures = 5
+	lockoutDuration  = 5 * time.Minute
+	ipRateMax        = 25
+	ipRateWindow     = 5 * time.Minute
+)
+
+func hashIP(ip string) string {
+	sum := sha256.Sum256([]byte("ip:" + ip))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, 16*1024, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "GeÃ§ersiz giriÅŸ isteÄŸi")
+		writeError(w, http.StatusBadRequest, "Geçersiz giriş isteği")
 		return
 	}
 
-	username := strings.TrimPrefix(strings.TrimSpace(body.Username), "@")
+	username := strings.TrimSpace(body.Username)
+	password := body.Password
+	if username == "" || password == "" {
+		writeError(w, http.StatusBadRequest, "Kullanıcı adı ve şifre zorunludur")
+		return
+	}
+
 	ip := security.ClientIP(r)
-	if !s.loginLimiter.Allow("ip:"+ip) || !s.loginLimiter.Allow("user:"+strings.ToLower(username)) {
+	ipKey := "login:" + hashIP(ip)
+	dbAllowed, _ := s.store.CheckLoginRateLimit(r.Context(), ipKey, ipRateMax, ipRateWindow)
+	if !dbAllowed || !s.loginLimiter.Allow(ipKey) {
 		s.audit(r.Context(), r, nil, "login_rate_limited", "auth", "", "username="+username)
-		writeError(w, http.StatusTooManyRequests, "Ã‡ok fazla hatalÄ± giriÅŸ denemesi. 5 dakika sonra tekrar deneyin.")
+		writeError(w, http.StatusTooManyRequests, "Çok fazla giriş denemesi. 5 dakika sonra tekrar deneyin.")
 		return
 	}
 
 	user, err := s.store.GetUserByUsername(r.Context(), username)
-	if err != nil || user == nil || !user.IsActive || !security.VerifyPassword(user.PasswordHash, body.Password) {
-		s.audit(r.Context(), r, nil, "login_failed", "auth", "", "username="+username)
-		writeError(w, http.StatusUnauthorized, "KullanÄ±cÄ± adÄ± veya ÅŸifre hatalÄ±")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Doğrulama servisi geçici olarak yanıt vermiyor")
 		return
+	}
+	if user == nil {
+		// Constant-time bcrypt dummy check prevents username enumeration via timing
+		security.DummyVerify(password)
+		s.audit(r.Context(), r, nil, "login_failed", "auth", "", "username="+username)
+		writeError(w, http.StatusUnauthorized, "Kullanıcı adı veya şifre hatalı")
+		return
+	}
+
+	if !user.IsActive {
+		security.DummyVerify(password)
+		s.audit(r.Context(), r, user, "login_inactive", "auth", user.ID, "username="+user.Username)
+		writeError(w, http.StatusForbidden, "Bu hesap yönetici tarafından pasife alınmıştır")
+		return
+	}
+
+	now := time.Now().UTC()
+	if user.LockedUntil != nil && user.LockedUntil.After(now) {
+		remSec := int(math.Ceil(user.LockedUntil.Sub(now).Seconds()))
+		remMin := (remSec + 59) / 60
+		s.audit(r.Context(), r, user, "login_locked", "auth", user.ID, fmt.Sprintf("remaining=%ds", remSec))
+		writeError(w, http.StatusLocked, fmt.Sprintf("Çok fazla hatalı şifre denemesi. Hesap yaklaşık %d dakika kilitlendi.", remMin))
+		return
+	}
+
+	if !security.VerifyPassword(user.PasswordHash, password) {
+		attempts, lockedUntil, _ := s.store.RecordFailedLogin(r.Context(), user.ID, maxLoginFailures, lockoutDuration)
+		s.audit(r.Context(), r, user, "login_failed", "auth", user.ID, fmt.Sprintf("attempts=%d", attempts))
+		if lockedUntil != nil && lockedUntil.After(now) {
+			writeError(w, http.StatusLocked, "5 kez hatalı şifre girildi. Hesap güvenlik için 5 dakika kilitlendi.")
+			return
+		}
+		rem := maxLoginFailures - attempts
+		if rem > 0 && rem <= 2 {
+			writeError(w, http.StatusUnauthorized, fmt.Sprintf("Kullanıcı adı veya şifre hatalı (%d deneme hakkınız kaldı)", rem))
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "Kullanıcı adı veya şifre hatalı")
+		return
+	}
+
+	if user.TokenVersion <= 0 {
+		user.TokenVersion = 1
 	}
 
 	ttl := 24 * time.Hour
 	token, err := security.SignToken(s.cfg.JWTSecret, user, ttl)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Oturum oluÅŸturulamadÄ±")
+		writeError(w, http.StatusInternalServerError, "Oturum oluşturulamadı")
 		return
 	}
 
-	now := time.Now().UTC()
-	_ = s.store.UpdateUserLastLogin(r.Context(), user.ID, now)
+	_ = s.store.RecordSuccessLogin(r.Context(), user.ID, now)
+	user.FailedAttempts = 0
+	user.LockedUntil = nil
 	user.LastLoginAt = &now
 
 	security.SetSessionCookie(w, r, token, int(ttl.Seconds()), s.cfg.AppEnv == "production")
@@ -53,6 +120,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	security.ClearSessionCookie(w, r, s.cfg.AppEnv == "production")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	_ = s.store.IncrementTokenVersion(r.Context(), user.ID)
+	security.ClearSessionCookie(w, r, s.cfg.AppEnv == "production")
+	s.audit(r.Context(), r, user, "logout_all", "auth", user.ID, "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -68,7 +143,7 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 	user := security.UserFromContext(r.Context())
 	var prefs models.UserPreferences
 	if err := decodeJSON(w, r, 32*1024, &prefs); err != nil {
-		writeError(w, http.StatusBadRequest, "GeÃ§ersiz gÃ¶rÃ¼nÃ¼m ayarlarÄ±")
+		writeError(w, http.StatusBadRequest, "Geçersiz görünüm ayarları")
 		return
 	}
 	if prefs.Theme == "" {
@@ -94,11 +169,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword     string `json:"newPassword"`
 	}
 	if err := decodeJSON(w, r, 16*1024, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "GeÃ§ersiz istek")
+		writeError(w, http.StatusBadRequest, "Geçersiz istek")
 		return
 	}
 	if !security.VerifyPassword(user.PasswordHash, body.CurrentPassword) {
-		writeError(w, http.StatusUnauthorized, "Mevcut ÅŸifre hatalÄ±")
+		writeError(w, http.StatusUnauthorized, "Mevcut şifre hatalı")
 		return
 	}
 	hash, err := security.HashPassword(body.NewPassword)
@@ -107,11 +182,19 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user.PasswordHash = hash
+	if user.TokenVersion <= 0 {
+		user.TokenVersion = 1
+	}
+	user.TokenVersion++
 	if err := s.store.UpdateUser(r.Context(), user); err != nil {
-		writeError(w, http.StatusInternalServerError, "Åifre gÃ¼ncellenemedi")
+		writeError(w, http.StatusInternalServerError, "Şifre güncellenemedi")
 		return
 	}
-	s.audit(r.Context(), r, user, "password_changed", "user", user.ID, "")
+	// Issue fresh cookie for current session; all other devices are revoked immediately
+	if token, err := security.SignToken(s.cfg.JWTSecret, user, 24*time.Hour); err == nil {
+		security.SetSessionCookie(w, r, token, 24*3600, s.cfg.AppEnv == "production")
+	}
+	s.audit(r.Context(), r, user, "password_changed", "user", user.ID, "other_sessions_revoked")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

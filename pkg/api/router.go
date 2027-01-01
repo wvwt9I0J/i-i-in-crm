@@ -48,6 +48,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/auth/logout-all", s.requireAuth(s.handleLogoutAll))
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("PUT /api/auth/preferences", s.requireAuth(s.handleUpdatePreferences))
 	mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
@@ -78,6 +79,8 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/users", s.requireAuth(s.handleCreateUser))
 	mux.HandleFunc("PUT /api/users/{id}", s.requireAuth(s.handleUpdateUser))
 	mux.HandleFunc("DELETE /api/users/{id}", s.requireAuth(s.handleDeleteUser))
+	mux.HandleFunc("POST /api/users/{id}/unlock", s.requireAuth(s.handleUnlockUser))
+	mux.HandleFunc("POST /api/users/{id}/revoke-sessions", s.requireAuth(s.handleRevokeUserSessions))
 
 	// Deals (İş Bağlama & Anlaşmalar Klasörü)
 	mux.HandleFunc("GET /api/deals", s.requireAuth(s.handleListDeals))
@@ -148,6 +151,14 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		user, err := s.store.GetUserByID(r.Context(), claims.UserID)
 		if err != nil || user == nil || !user.IsActive {
 			writeError(w, http.StatusUnauthorized, "Hesap pasif veya bulunamadı")
+			return
+		}
+		userVer := user.TokenVersion
+		if userVer <= 0 {
+			userVer = 1
+		}
+		if claims.TokenVersion != userVer {
+			writeError(w, http.StatusUnauthorized, "Oturum sonlandırıldı. Lütfen tekrar giriş yapın.")
 			return
 		}
 		next(w, r.WithContext(security.WithUser(r.Context(), user)))
