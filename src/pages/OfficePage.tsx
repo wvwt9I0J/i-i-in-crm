@@ -13,7 +13,7 @@ const SlidesEditor = React.lazy(() => import('./office/SlidesEditor'))
 const EMPTY_ACL: AccessRule = { scope: 'company', companyIds: [], roleAccess: {}, groupAccess: {}, userAccess: {} }
 
 export function OfficePage() {
-  const { companies, activeCompanyId } = useAuth()
+  const { user, companies, activeCompanyId } = useAuth()
   const [kind, setKind] = useState<'excel' | 'word' | 'slides'>('excel')
   const [docs, setDocs] = useState<OfficeDoc[]>([])
   const [activeDoc, setActiveDoc] = useState<OfficeDoc | null>(null)
@@ -84,6 +84,7 @@ export function OfficePage() {
   }
 
   const visibleDocs = activeCompanyId ? docs.filter((d) => !d.companyId || d.companyId === activeCompanyId) : docs
+  const canCreateDocs = user?.role === 'admin' || Boolean(user?.permissions.canCreateDocs)
   const readOnly = activeDoc?.accessLevel === 'view'
 
   return (
@@ -112,9 +113,11 @@ export function OfficePage() {
           ))}
         </div>
 
-        <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
-          <Plus size={14} /> Yeni {kind === 'excel' ? 'Tablo' : kind === 'word' ? 'Belge' : 'Sunum'}
-        </button>
+        {canCreateDocs && (
+          <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
+            <Plus size={14} /> Yeni {kind === 'excel' ? 'Tablo' : kind === 'word' ? 'Belge' : 'Sunum'}
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-6">

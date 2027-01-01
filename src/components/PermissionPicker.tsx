@@ -100,6 +100,7 @@ export function PermissionPicker({ value, onChange }: Props) {
           <div className="space-y-1.5">
             {[
               { k: 'manager', label: 'Müdürler' },
+              { k: 'accountant', label: 'Muhasebeciler' },
               { k: 'employee', label: 'Elemanlar' },
             ].map((r) => (
               <div key={r.k} className="flex items-center justify-between gap-2 text-xs">

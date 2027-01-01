@@ -13,6 +13,16 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import {
+  canSeeAdmin,
+  canSeeCosts,
+  canSeeDeals,
+  canSeeDocs,
+  canSeeFiles,
+  canSeeTables,
+  canSeeTasks,
+  roleLabel,
+} from '../lib/permissions'
 import { AppearanceDrawer } from './AppearanceDrawer'
 
 export type NavTab = 'dashboard' | 'deals' | 'costs_tasks' | 'tables' | 'office' | 'portal' | 'admin'
@@ -29,32 +39,23 @@ export function Layout({ activeTab, onNavigate, children }: Props) {
   if (!user) return null
 
   const collapsed = user.preferences.sidebarCollapsed
+  const hasCosts = canSeeCosts(user)
+  const hasTasks = canSeeTasks(user)
+  const costTaskLabel =
+    hasCosts && hasTasks ? 'Maliyet & Görevler' : hasCosts ? 'Maliyet Tablosu' : 'Görevlerim'
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'dashboard', label: 'Genel Bakış', icon: <BarChart3 size={17} />, show: true },
-    {
-      id: 'deals',
-      label: 'İş Bağlama & Anlaşmalar',
-      icon: <Briefcase size={17} />,
-      show: user.role === 'admin' || user.permissions.canViewDeals || user.permissions.canManageDeals,
-    },
-    { id: 'costs_tasks', label: 'Maliyet & Görevler', icon: <CheckSquare size={17} />, show: true },
-    { id: 'tables', label: 'Dinamik Tablolar', icon: <Database size={17} />, show: true },
-    { id: 'office', label: 'Ofis Stüdyosu', icon: <FileSpreadsheet size={17} />, show: true },
-    { id: 'portal', label: 'Dosya Portalı', icon: <HardDrive size={17} />, show: true },
-    {
-      id: 'admin',
-      label: 'Yönetim & Yetkiler',
-      icon: <Shield size={17} />,
-      show: user.role === 'admin' || user.permissions.canManageUsers || user.permissions.canManageGroups,
-    },
+    { id: 'deals', label: 'İş Bağlama & Anlaşmalar', icon: <Briefcase size={17} />, show: canSeeDeals(user) },
+    { id: 'costs_tasks', label: costTaskLabel, icon: <CheckSquare size={17} />, show: hasCosts || hasTasks },
+    { id: 'tables', label: 'Dinamik Tablolar', icon: <Database size={17} />, show: canSeeTables(user) },
+    { id: 'office', label: 'Ofis Stüdyosu', icon: <FileSpreadsheet size={17} />, show: canSeeDocs(user) },
+    { id: 'portal', label: 'Dosya Portalı', icon: <HardDrive size={17} />, show: canSeeFiles(user) },
+    { id: 'admin', label: 'Yönetim & Yetkiler', icon: <Shield size={17} />, show: canSeeAdmin(user) },
   ]
-
-  const roleLabel = user.role === 'admin' ? 'Yönetici' : user.role === 'manager' ? 'Müdür' : 'Çalışan'
 
   return (
     <div className="flex h-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      {/* Slim Left Rail */}
       <aside
         className="no-print shrink-0 flex flex-col border-r border-[var(--line)] bg-[var(--surface)] transition-all duration-150"
         style={{ width: collapsed ? 64 : 236 }}
@@ -103,39 +104,30 @@ export function Layout({ activeTab, onNavigate, children }: Props) {
             <div className="px-1.5">
               <div className="text-xs font-semibold truncate">{user.displayName}</div>
               <div className="text-[11px] text-[var(--text-subtle)] flex items-center justify-between mt-0.5">
-                <span>{roleLabel}</span>
+                <span>{roleLabel(user.role)}</span>
                 <span className="font-mono-num uppercase text-[10px]">{backend === 'postgres' ? 'PG' : 'LOCAL'}</span>
               </div>
             </div>
           )}
           <div className="flex items-center gap-1">
-            <button
-              onClick={() => setDrawerOpen(true)}
-              className="crm-btn crm-btn-ghost flex-1 !py-1.5 !px-2 text-xs"
-              title="Görünüm & Düzen"
-            >
+            <button onClick={() => setDrawerOpen(true)} className="crm-btn crm-btn-ghost flex-1 !py-1.5 !px-2 text-xs" title="Görünüm & Düzen">
               <SlidersHorizontal size={14} />
               {!collapsed && <span>Dizayn</span>}
             </button>
-            <button
-              onClick={logout}
-              className="crm-btn crm-btn-danger !py-1.5 !px-2 text-xs"
-              title="Çıkış Yap"
-            >
+            <button onClick={logout} className="crm-btn crm-btn-danger !py-1.5 !px-2 text-xs" title="Çıkış Yap">
               <LogOut size={14} />
             </button>
           </div>
         </div>
       </aside>
 
-      {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <header className="no-print h-14 px-6 border-b border-[var(--line)] bg-[var(--surface)] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-sm font-semibold truncate">
-              {navItems.find((n) => n.id === activeTab)?.label}
+              {navItems.find((n) => n.id === activeTab)?.label || 'Genel Bakış'}
             </h1>
-            {companies.length > 0 && (
+            {companies.length > 1 && (
               <select
                 aria-label="Şirket Filtresi"
                 className="crm-input !w-auto !py-1 !text-xs max-w-[220px]"

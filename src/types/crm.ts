@@ -1,15 +1,24 @@
-export type Role = 'admin' | 'manager' | 'employee'
+export type Role = 'admin' | 'manager' | 'accountant' | 'employee'
 export type AccessLevel = 'none' | 'view' | 'edit' | 'manage'
 
 export interface Permissions {
   canManageUsers: boolean
   canManageGroups: boolean
-  canCreateTables: boolean
   canViewReports: boolean
   canViewDeals: boolean
   canManageDeals: boolean
+  canViewCosts: boolean
   canManageCosts: boolean
+  canViewTasks: boolean
+  canUpdateOwnTasks: boolean
   canManageTasks: boolean
+  canViewTables: boolean
+  canEditTables: boolean
+  canCreateTables: boolean
+  canViewDocs: boolean
+  canEditDocs: boolean
+  canCreateDocs: boolean
+  canViewFiles: boolean
   canManageFiles: boolean
 }
 

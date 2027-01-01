@@ -3,6 +3,7 @@ import { Download, Plus, Trash2, X } from 'lucide-react'
 import { apiFetch, formatCurrency } from '../lib/api'
 import { exportRowsToCSV } from '../lib/export'
 import { useAuth } from '../context/AuthContext'
+import { canSeeCosts, canSeeTasks } from '../lib/permissions'
 import { PermissionPicker } from '../components/PermissionPicker'
 import type { AccessRule, CostItem, TaskItem } from '../types/crm'
 
@@ -10,7 +11,9 @@ const EMPTY_ACL: AccessRule = { scope: 'company', companyIds: [], roleAccess: {}
 
 export function CostsTasksPage() {
   const { user, companies, groups, users, activeCompanyId } = useAuth()
-  const [tab, setTab] = useState<'costs' | 'tasks'>('costs')
+  const allowCosts = canSeeCosts(user)
+  const allowTasks = canSeeTasks(user)
+  const [tab, setTab] = useState<'costs' | 'tasks'>(allowCosts ? 'costs' : 'tasks')
   const [costs, setCosts] = useState<CostItem[]>([])
   const [tasks, setTasks] = useState<TaskItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -32,8 +35,8 @@ export function CostsTasksPage() {
   const load = async () => {
     setLoading(true)
     const [c, t] = await Promise.all([
-      apiFetch<CostItem[]>('/api/costs').catch(() => []),
-      apiFetch<TaskItem[]>('/api/tasks').catch(() => []),
+      allowCosts ? apiFetch<CostItem[]>('/api/costs').catch(() => []) : Promise.resolve([]),
+      allowTasks ? apiFetch<TaskItem[]>('/api/tasks').catch(() => []) : Promise.resolve([]),
     ])
     setCosts(c)
     setTasks(t)
@@ -81,20 +84,24 @@ export function CostsTasksPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
         <div className="flex items-center gap-1">
-          <button
-            onClick={() => setTab('costs')}
-            className="px-3.5 py-1.5 text-sm font-medium rounded-md cursor-pointer"
-            style={{ background: tab === 'costs' ? 'var(--accent-soft)' : 'transparent', color: tab === 'costs' ? 'var(--accent)' : 'var(--text-muted)' }}
-          >
-            Maliyet Tablosu ({fCosts.length})
-          </button>
-          <button
-            onClick={() => setTab('tasks')}
-            className="px-3.5 py-1.5 text-sm font-medium rounded-md cursor-pointer"
-            style={{ background: tab === 'tasks' ? 'var(--accent-soft)' : 'transparent', color: tab === 'tasks' ? 'var(--accent)' : 'var(--text-muted)' }}
-          >
-            Görev Tablosu ({fTasks.length})
-          </button>
+          {allowCosts && (
+            <button
+              onClick={() => setTab('costs')}
+              className="px-3.5 py-1.5 text-sm font-medium rounded-md cursor-pointer"
+              style={{ background: tab === 'costs' ? 'var(--accent-soft)' : 'transparent', color: tab === 'costs' ? 'var(--accent)' : 'var(--text-muted)' }}
+            >
+              Maliyet Tablosu ({fCosts.length})
+            </button>
+          )}
+          {allowTasks && (
+            <button
+              onClick={() => setTab('tasks')}
+              className="px-3.5 py-1.5 text-sm font-medium rounded-md cursor-pointer"
+              style={{ background: tab === 'tasks' ? 'var(--accent-soft)' : 'transparent', color: tab === 'tasks' ? 'var(--accent)' : 'var(--text-muted)' }}
+            >
+              Görev Tablosu ({fTasks.length})
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

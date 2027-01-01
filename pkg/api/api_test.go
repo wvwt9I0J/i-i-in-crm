@@ -337,3 +337,114 @@ func TestTurkishPasswordAndUpdatePreservation(t *testing.T) {
 		t.Fatalf("new password login failed: %d", newL.Code)
 	}
 }
+
+func TestStrictRoleRBACEnforcement(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	// Create company + sales klasman
+	cRec := doReq(srv, "POST", "/api/companies", map[string]any{"name": "BDY Test"}, adminCookies)
+	var comp models.Company
+	_ = json.Unmarshal(cRec.Body.Bytes(), &comp)
+
+	gRec := doReq(srv, "POST", "/api/groups", map[string]any{"name": "Satış Grubu", "companyId": comp.ID}, adminCookies)
+	var salesGrp models.Group
+	_ = json.Unmarshal(gRec.Body.Bytes(), &salesGrp)
+
+	// 1) Default Employee (least-privilege): cannot create tables, tasks, docs, or view costs/deals/reports
+	eRec := doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "eleman_temel", "password": "Password123!", "displayName": "Temel Eleman",
+		"role": "employee", "companyIds": []string{comp.ID}, "groupIds": []string{salesGrp.ID},
+	}, adminCookies)
+	var emp models.User
+	_ = json.Unmarshal(eRec.Body.Bytes(), &emp)
+	empCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "eleman_temel", "password": "Password123!"}, nil).Result().Cookies()
+
+	if r := doReq(srv, "POST", "/api/tables", map[string]any{"name": "Hack", "columns": []map[string]any{{"key": "a", "label": "A", "type": "text"}}}, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee create table expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/tasks", map[string]any{"title": "Kendi Gorevim"}, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee create task expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/costs", nil, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee view costs expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/deals", nil, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee view deals expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/docs", map[string]any{"kind": "excel", "title": "Hack"}, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee create doc expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/analytics", nil, empCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("employee view analytics expected 403, got %d", r.Code)
+	}
+
+	// Admin assigns 1 task to emp and 1 task to nobody -> emp only sees assigned task and can only change status
+	t1Rec := doReq(srv, "POST", "/api/tasks", map[string]any{"title": "Musteri Ara", "companyId": comp.ID, "assignedUserId": emp.ID}, adminCookies)
+	var t1 models.TaskItem
+	_ = json.Unmarshal(t1Rec.Body.Bytes(), &t1)
+	doReq(srv, "POST", "/api/tasks", map[string]any{"title": "Gizli Yonetici Gorevi", "companyId": comp.ID}, adminCookies)
+
+	listTasks := doReq(srv, "GET", "/api/tasks", nil, empCookies)
+	var visTasks []models.TaskItem
+	_ = json.Unmarshal(listTasks.Body.Bytes(), &visTasks)
+	if len(visTasks) != 1 || visTasks[0].ID != t1.ID {
+		t.Fatalf("expected employee to see only 1 assigned task, got %d", len(visTasks))
+	}
+	// Try changing both title and status -> status updates, title remains unchanged
+	updTask := doReq(srv, "PUT", "/api/tasks/"+t1.ID, map[string]any{"title": "DEGISMIS", "status": "done"}, empCookies)
+	if updTask.Code != http.StatusOK {
+		t.Fatalf("employee status update failed: %d", updTask.Code)
+	}
+	var afterT models.TaskItem
+	_ = json.Unmarshal(updTask.Body.Bytes(), &afterT)
+	if afterT.Status != "done" || afterT.Title != "Musteri Ara" {
+		t.Fatalf("expected status=done and unchanged title, got status=%s title=%s", afterT.Status, afterT.Title)
+	}
+
+	// 2) Sales employee with canEditTables=true can edit rows in sales table, still cannot create/delete table
+	sPerms := models.DefaultPermissions(models.RoleEmployee)
+	sPerms.CanEditTables = true
+	doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "satis_eleman", "password": "Password123!", "displayName": "Satış Elemanı",
+		"role": "employee", "companyIds": []string{comp.ID}, "groupIds": []string{salesGrp.ID}, "permissions": sPerms,
+	}, adminCookies)
+	salesCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "satis_eleman", "password": "Password123!"}, nil).Result().Cookies()
+
+	tblRec := doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "Satış Takip", "companyId": comp.ID,
+		"columns": []map[string]any{{"key": "musteri", "label": "Müşteri", "type": "text"}},
+		"acl": map[string]any{"scope": "restricted", "groupAccess": map[string]string{salesGrp.ID: "edit"}},
+	}, adminCookies)
+	var tbl models.CustomTable
+	_ = json.Unmarshal(tblRec.Body.Bytes(), &tbl)
+
+	if r := doReq(srv, "POST", "/api/tables/"+tbl.ID+"/rows", map[string]any{"data": map[string]any{"musteri": "ABC"}}, salesCookies); r.Code != http.StatusCreated {
+		t.Fatalf("sales employee row add expected 201, got %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(srv, "DELETE", "/api/tables/"+tbl.ID, nil, salesCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("sales employee table delete expected 403, got %d", r.Code)
+	}
+
+	// 3) Accountant role: manages costs + creates Excel docs + creates tables, blocked from creating users/deals/tasks
+	doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "muhasebe_1", "password": "Password123!", "displayName": "Muhasebeci",
+		"role": "accountant", "companyIds": []string{comp.ID},
+	}, adminCookies)
+	accCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "muhasebe_1", "password": "Password123!"}, nil).Result().Cookies()
+
+	if r := doReq(srv, "POST", "/api/costs", map[string]any{"title": "Kira", "companyId": comp.ID, "unitCost": 10000, "quantity": 1}, accCookies); r.Code != http.StatusCreated {
+		t.Fatalf("accountant create cost expected 201, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/docs", map[string]any{"kind": "excel", "title": "Bütçe", "companyId": comp.ID}, accCookies); r.Code != http.StatusCreated {
+		t.Fatalf("accountant create excel expected 201, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/users", map[string]any{"username": "x123", "password": "Password123!"}, accCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("accountant create user expected 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/tasks", map[string]any{"title": "No"}, accCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("accountant create task expected 403, got %d", r.Code)
+	}
+}

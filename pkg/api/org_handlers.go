@@ -347,7 +347,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = models.RoleEmployee
 	}
-	if actor.Role != models.RoleAdmin && role != models.RoleEmployee {
+	if actor.Role != models.RoleAdmin && role != models.RoleEmployee && role != models.RoleAccountant {
 		writeError(w, http.StatusForbidden, "Yalnızca sistem yöneticisi müdür veya yönetici oluşturabilir")
 		return
 	}
@@ -369,6 +369,14 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Permissions != nil {
 		perms = *body.Permissions
 	}
+	if role == models.RoleAdmin {
+		perms = models.DefaultPermissions(models.RoleAdmin)
+	}
+	if actor.Role != models.RoleAdmin {
+		// Prevent privilege escalation: a manager cannot grant permissions they do not hold
+		perms = clampPermissions(perms, actor.Permissions)
+	}
+	perms = normalizePermissions(perms)
 	if body.CompanyIDs == nil {
 		body.CompanyIDs = []string{}
 	}
@@ -458,7 +466,11 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		target.GroupIDs = body.GroupIDs
 	}
 	if body.Permissions != nil {
-		target.Permissions = *body.Permissions
+		p := *body.Permissions
+		if actor.Role != models.RoleAdmin {
+			p = clampPermissions(p, actor.Permissions)
+		}
+		target.Permissions = normalizePermissions(p)
 	}
 	if body.IsActive != nil && target.ID != actor.ID {
 		target.IsActive = *body.IsActive
@@ -575,4 +587,40 @@ func (s *Server) handleRevokeUserSessions(w http.ResponseWriter, r *http.Request
 	}
 	s.audit(r.Context(), r, actor, "revoke_sessions", "user", id, target.Username)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func normalizePermissions(p models.Permissions) models.Permissions {
+	if p.CanManageDeals { p.CanViewDeals = true }
+	if p.CanManageCosts { p.CanViewCosts = true }
+	if p.CanManageTasks { p.CanViewTasks = true; p.CanUpdateOwnTasks = true }
+	if p.CanUpdateOwnTasks { p.CanViewTasks = true }
+	if p.CanCreateTables { p.CanViewTables = true; p.CanEditTables = true }
+	if p.CanEditTables { p.CanViewTables = true }
+	if p.CanCreateDocs { p.CanViewDocs = true; p.CanEditDocs = true }
+	if p.CanEditDocs { p.CanViewDocs = true }
+	if p.CanManageFiles { p.CanViewFiles = true }
+	return p
+}
+
+func clampPermissions(target, ceiling models.Permissions) models.Permissions {
+	return models.Permissions{
+		CanManageUsers:    target.CanManageUsers && ceiling.CanManageUsers,
+		CanManageGroups:   target.CanManageGroups && ceiling.CanManageGroups,
+		CanViewReports:    target.CanViewReports && ceiling.CanViewReports,
+		CanViewDeals:      target.CanViewDeals && ceiling.CanViewDeals,
+		CanManageDeals:    target.CanManageDeals && ceiling.CanManageDeals,
+		CanViewCosts:      target.CanViewCosts && ceiling.CanViewCosts,
+		CanManageCosts:    target.CanManageCosts && ceiling.CanManageCosts,
+		CanViewTasks:      target.CanViewTasks && ceiling.CanViewTasks,
+		CanUpdateOwnTasks: target.CanUpdateOwnTasks && ceiling.CanUpdateOwnTasks,
+		CanManageTasks:    target.CanManageTasks && ceiling.CanManageTasks,
+		CanViewTables:     target.CanViewTables && ceiling.CanViewTables,
+		CanEditTables:     target.CanEditTables && ceiling.CanEditTables,
+		CanCreateTables:   target.CanCreateTables && ceiling.CanCreateTables,
+		CanViewDocs:       target.CanViewDocs && ceiling.CanViewDocs,
+		CanEditDocs:       target.CanEditDocs && ceiling.CanEditDocs,
+		CanCreateDocs:     target.CanCreateDocs && ceiling.CanCreateDocs,
+		CanViewFiles:      target.CanViewFiles && ceiling.CanViewFiles,
+		CanManageFiles:    target.CanManageFiles && ceiling.CanManageFiles,
+	}
 }

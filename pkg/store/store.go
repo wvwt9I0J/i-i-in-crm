@@ -244,13 +244,59 @@ func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl 
 		}
 	}
 	if companyMatch {
-		if user.Role == models.RoleManager {
+		switch user.Role {
+		case models.RoleManager:
 			level = maxLevel(level, "manage")
-		} else {
+		case models.RoleAccountant:
+			level = maxLevel(level, "view")
+		default:
+			// Employees only inherit "view" on non-restricted company resources if they have no explicit denial;
+			// module-level permission gates still strictly block forbidden modules.
 			level = maxLevel(level, "view")
 		}
 	}
 	return level
+}
+
+// EffectiveLevel caps resource ACL level against a user's module capability (least-privilege intersection).
+func EffectiveLevel(user *models.User, aclLevel string, canView, canEdit, canManage bool) string {
+	if user == nil || !user.IsActive {
+		return "none"
+	}
+	if user.Role == models.RoleAdmin {
+		return "manage"
+	}
+	if !canView && !canEdit && !canManage {
+		return "none"
+	}
+	switch aclLevel {
+	case "manage":
+		if canManage {
+			return "manage"
+		}
+		if canEdit {
+			return "edit"
+		}
+		if canView {
+			return "view"
+		}
+		return "none"
+	case "edit":
+		if canEdit || canManage {
+			return "edit"
+		}
+		if canView {
+			return "view"
+		}
+		return "none"
+	case "view":
+		if canView || canEdit || canManage {
+			return "view"
+		}
+		return "none"
+	default:
+		return "none"
+	}
 }
 
 func CanView(level string) bool   { return accessRank(level) >= 1 }

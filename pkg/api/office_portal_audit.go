@@ -15,8 +15,17 @@ import (
 )
 
 // OFFICE DOCS (Excel / Word / Slides)
+func docEffectiveAccess(user *models.User, d models.OfficeDoc, partnerships []models.Partnership) string {
+	rawLv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
+	return store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDocs, user.Permissions.CanEditDocs, user.Permissions.CanCreateDocs)
+}
+
 func (s *Server) handleListDocs(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewDocs && !user.Permissions.CanEditDocs && !user.Permissions.CanCreateDocs {
+		writeError(w, http.StatusForbidden, "Ofis belgelerini görüntüleme yetkiniz yok")
+		return
+	}
 	kind := r.URL.Query().Get("kind")
 	docs, err := s.store.ListOfficeDocs(r.Context(), kind)
 	if err != nil {
@@ -26,7 +35,7 @@ func (s *Server) handleListDocs(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.OfficeDoc{}
 	for _, d := range docs {
-		lv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
+		lv := docEffectiveAccess(user, d, partnerships)
 		if store.CanView(lv) {
 			d.AccessLevel = lv
 			out = append(out, d)
@@ -44,7 +53,7 @@ func (s *Server) handleGetDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, doc.CompanyID, doc.CreatedBy, doc.ACL, partnerships)
+	lv := docEffectiveAccess(user, *doc, partnerships)
 	if !store.CanView(lv) {
 		writeError(w, http.StatusForbidden, "Bu belgeye erişim yetkiniz yok")
 		return
@@ -55,6 +64,10 @@ func (s *Server) handleGetDoc(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateDoc(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanCreateDocs {
+		writeError(w, http.StatusForbidden, "Yeni ofis belgesi oluşturma yetkiniz yok (yalnızca yetkili roller)")
+		return
+	}
 	var body models.OfficeDoc
 	if err := decodeJSON(w, r, 2*1024*1024, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Geçersiz belge verisi")
@@ -110,7 +123,7 @@ func (s *Server) handleUpdateDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := docEffectiveAccess(user, *existing, partnerships)
 	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Bu belgeyi düzenleme yetkiniz yok")
 		return
@@ -153,7 +166,7 @@ func (s *Server) handleDeleteDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := docEffectiveAccess(user, *existing, partnerships)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
 		return
@@ -167,8 +180,17 @@ func (s *Server) handleDeleteDoc(w http.ResponseWriter, r *http.Request) {
 }
 
 // PORTAL COMPRESSION WALL
+func portalEffectiveAccess(user *models.User, f models.PortalFile, partnerships []models.Partnership) string {
+	rawLv := store.EvaluateAccess(user, f.CompanyID, f.UploadedBy, f.ACL, partnerships)
+	return store.EffectiveLevel(user, rawLv, user.Permissions.CanViewFiles, user.Permissions.CanManageFiles, user.Permissions.CanManageFiles)
+}
+
 func (s *Server) handleListPortalFiles(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewFiles && !user.Permissions.CanManageFiles {
+		writeError(w, http.StatusForbidden, "Dosya portalını görüntüleme yetkiniz yok")
+		return
+	}
 	files, err := s.store.ListPortalFiles(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Portal dosyaları alınamadı")
@@ -177,7 +199,7 @@ func (s *Server) handleListPortalFiles(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.PortalFile{}
 	for _, f := range files {
-		lv := store.EvaluateAccess(user, f.CompanyID, f.UploadedBy, f.ACL, partnerships)
+		lv := portalEffectiveAccess(user, f, partnerships)
 		if store.CanView(lv) {
 			f.AccessLevel = lv
 			out = append(out, f)
@@ -275,7 +297,7 @@ func (s *Server) handlePortalStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, meta.CompanyID, meta.UploadedBy, meta.ACL, partnerships)
+	lv := portalEffectiveAccess(user, *meta, partnerships)
 	if !store.CanView(lv) {
 		writeError(w, http.StatusForbidden, "Bu dosyaya erişim yetkiniz yok")
 		return
@@ -295,7 +317,7 @@ func (s *Server) handleDeletePortalFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, meta.CompanyID, meta.UploadedBy, meta.ACL, partnerships)
+	lv := portalEffectiveAccess(user, *meta, partnerships)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
 		return

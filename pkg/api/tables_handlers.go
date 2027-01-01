@@ -11,8 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+func tableEffectiveAccess(user *models.User, tbl models.CustomTable, partnerships []models.Partnership) string {
+	rawLv := store.EvaluateAccess(user, tbl.CompanyID, tbl.CreatedBy, tbl.ACL, partnerships)
+	return store.EffectiveLevel(user, rawLv, user.Permissions.CanViewTables, user.Permissions.CanEditTables, user.Permissions.CanCreateTables)
+}
+
 func (s *Server) handleListTables(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewTables && !user.Permissions.CanEditTables && !user.Permissions.CanCreateTables {
+		writeError(w, http.StatusForbidden, "Dinamik tabloları görüntüleme yetkiniz yok")
+		return
+	}
 	tables, err := s.store.ListCustomTables(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Tablolar alınamadı")
@@ -21,7 +30,7 @@ func (s *Server) handleListTables(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.CustomTable{}
 	for _, t := range tables {
-		lv := store.EvaluateAccess(user, t.CompanyID, t.CreatedBy, t.ACL, partnerships)
+		lv := tableEffectiveAccess(user, t, partnerships)
 		if store.CanView(lv) {
 			t.AccessLevel = lv
 			out = append(out, t)
@@ -124,7 +133,7 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *existing, partnerships)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Tablo yapısını düzenleme yetkiniz yok")
 		return
@@ -163,7 +172,7 @@ func (s *Server) handleDeleteTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *existing, partnerships)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Tablo silme yetkiniz yok")
 		return
@@ -185,7 +194,7 @@ func (s *Server) handleListRows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, tbl.CompanyID, tbl.CreatedBy, tbl.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *tbl, partnerships)
 	if !store.CanView(lv) {
 		writeError(w, http.StatusForbidden, "Bu tabloyu görüntüleme yetkiniz yok")
 		return
@@ -207,7 +216,7 @@ func (s *Server) handleCreateRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, tbl.CompanyID, tbl.CreatedBy, tbl.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *tbl, partnerships)
 	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Bu tabloya kayıt ekleme yetkiniz yok (yalnızca görüntüleme)")
 		return
@@ -245,7 +254,7 @@ func (s *Server) handleUpdateRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, tbl.CompanyID, tbl.CreatedBy, tbl.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *tbl, partnerships)
 	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Bu kaydı düzenleme yetkiniz yok")
 		return
@@ -280,7 +289,7 @@ func (s *Server) handleDeleteRow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, tbl.CompanyID, tbl.CreatedBy, tbl.ACL, partnerships)
+	lv := tableEffectiveAccess(user, *tbl, partnerships)
 	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Kayıt silme yetkiniz yok")
 		return

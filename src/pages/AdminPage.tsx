@@ -2,30 +2,28 @@ import React, { useEffect, useState } from 'react'
 import { Building2, Eye, EyeOff, Link2, Plus, ShieldAlert, Trash2, Users, Layers } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
+import { PERM_PRESETS, roleLabel } from '../lib/permissions'
 import type { AuditLog, Permissions, Role, User } from '../types/crm'
 
-const DEFAULT_EMP_PERMS: Permissions = {
-  canManageUsers: false, canManageGroups: false, canCreateTables: false,
-  canViewReports: false, canViewDeals: true, canManageDeals: false,
-  canManageCosts: false, canManageTasks: true, canManageFiles: true,
-}
+const DEFAULT_EMP_PERMS: Permissions = PERM_PRESETS.employee_view.perms
+const DEFAULT_MGR_PERMS: Permissions = PERM_PRESETS.manager.perms
 
-const DEFAULT_MGR_PERMS: Permissions = {
-  canManageUsers: true, canManageGroups: true, canCreateTables: true,
-  canViewReports: true, canViewDeals: true, canManageDeals: true,
-  canManageCosts: true, canManageTasks: true, canManageFiles: true,
-}
-
-const PERM_LABELS: { key: keyof Permissions; label: string }[] = [
-  { key: 'canManageUsers', label: 'Eleman Ekle / Düzenle' },
-  { key: 'canManageGroups', label: 'Klasman (Grup) Oluştur' },
-  { key: 'canCreateTables', label: 'Dinamik Tablo Oluştur' },
-  { key: 'canViewReports', label: 'İstatistik & Raporları Gör' },
-  { key: 'canViewDeals', label: 'Anlaşmaları Gör' },
-  { key: 'canManageDeals', label: 'İş Bağla / Anlaşma Yönet' },
-  { key: 'canManageCosts', label: 'Maliyet Tablosu Yönet' },
-  { key: 'canManageTasks', label: 'Görev Tablosu Yönet' },
-  { key: 'canManageFiles', label: 'Portal Dosya Yükle' },
+const MODULE_MATRIX: {
+  label: string
+  view?: keyof Permissions
+  edit?: keyof Permissions
+  create?: keyof Permissions
+  editTitle?: string
+  createTitle?: string
+}[] = [
+  { label: 'Dinamik Tablolar', view: 'canViewTables', edit: 'canEditTables', create: 'canCreateTables', editTitle: 'Satır değiştir', createTitle: 'Yeni tablo aç' },
+  { label: 'Görevler', view: 'canViewTasks', edit: 'canUpdateOwnTasks', create: 'canManageTasks', editTitle: 'Kendi görevi durumu', createTitle: 'Görev ekle/ata' },
+  { label: 'Maliyet Tablosu', view: 'canViewCosts', create: 'canManageCosts', createTitle: 'Ekle/düzenle' },
+  { label: 'İş Bağlama / Anlaşma', view: 'canViewDeals', create: 'canManageDeals', createTitle: 'Ekle/düzenle' },
+  { label: 'Ofis (Excel/Word/Sunum)', view: 'canViewDocs', edit: 'canEditDocs', create: 'canCreateDocs', editTitle: 'Paylaşılanı düzenle', createTitle: 'Yeni belge aç' },
+  { label: 'Dosya Portalı', view: 'canViewFiles', create: 'canManageFiles', createTitle: 'Yükle/sil' },
+  { label: 'İstatistik & Rapor', view: 'canViewReports' },
+  { label: 'Klasman / Personel', edit: 'canManageGroups', create: 'canManageUsers', editTitle: 'Klasman', createTitle: 'Kullanıcı' },
 ]
 
 export function AdminPage() {
@@ -450,13 +448,17 @@ export function AdminPage() {
                 <select
                   className="crm-input"
                   value={userForm.role}
-                  disabled={!isAdmin}
                   onChange={(e) => {
                     const r = e.target.value as Role
-                    setUserForm({ ...userForm, role: r, permissions: r === 'manager' ? DEFAULT_MGR_PERMS : DEFAULT_EMP_PERMS })
+                    const preset =
+                      r === 'manager' || r === 'admin' ? PERM_PRESETS.manager.perms :
+                      r === 'accountant' ? PERM_PRESETS.accountant.perms :
+                      PERM_PRESETS.employee_view.perms
+                    setUserForm({ ...userForm, role: r, permissions: preset })
                   }}
                 >
                   <option value="employee">Eleman</option>
+                  <option value="accountant">Muhasebeci</option>
                   {isAdmin && <option value="manager">Müdür</option>}
                   {isAdmin && <option value="admin">Sistem Yöneticisi</option>}
                 </select>
@@ -526,19 +528,85 @@ export function AdminPage() {
               </div>
             )}
 
-            <div className="pt-2 border-t border-[var(--line)]">
-              <div className="text-[11px] font-medium text-[var(--text-muted)] mb-2">Özel Yetkiler</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {PERM_LABELS.map((p) => (
-                  <label key={p.key} className="flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(userForm.permissions[p.key])}
-                      onChange={(e) => setUserForm({ ...userForm, permissions: { ...userForm.permissions, [p.key]: e.target.checked } })}
-                    />
-                    <span>{p.label}</span>
-                  </label>
-                ))}
+            <div className="pt-2 border-t border-[var(--line)] space-y-2.5">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">Hazır Yetki Şablonları (Tek Tık)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(PERM_PRESETS)
+                  .filter(([, p]) => isAdmin || p.role !== 'manager')
+                  .map(([key, preset]) => (
+                    <button
+                      type="button"
+                      key={key}
+                      title={preset.desc}
+                      onClick={() => setUserForm({ ...userForm, role: preset.role, permissions: { ...preset.perms } })}
+                      className="text-[11px] px-2.5 py-1 rounded border border-[var(--line)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+              </div>
+
+              <div className="overflow-x-auto border border-[var(--line)] rounded-md">
+                <table className="w-full text-[11px]">
+                  <thead>
+                    <tr className="bg-[var(--surface-2)] text-[var(--text-subtle)] border-b border-[var(--line)]">
+                      <th className="text-left py-1.5 px-2 font-medium">Modül</th>
+                      <th className="text-center py-1.5 px-1.5 font-medium">Gör</th>
+                      <th className="text-center py-1.5 px-1.5 font-medium">Değiştir</th>
+                      <th className="text-center py-1.5 px-1.5 font-medium">Oluştur/Yönet</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--line)]">
+                    {MODULE_MATRIX.map((row) => {
+                      const canGrant = (k?: keyof Permissions) => (!k ? false : isAdmin || Boolean(user?.permissions[k]))
+                      const setKey = (k: keyof Permissions, v: boolean) => {
+                        const next = { ...userForm.permissions, [k]: v }
+                        if (v && row.view) next[row.view] = true
+                        if (v && row.create === k && row.edit) next[row.edit] = true
+                        if (!v && row.view === k) {
+                          if (row.edit) next[row.edit] = false
+                          if (row.create) next[row.create] = false
+                        }
+                        setUserForm({ ...userForm, permissions: next })
+                      }
+                      return (
+                        <tr key={row.label}>
+                          <td className="py-1.5 px-2 font-medium text-[var(--text)]">{row.label}</td>
+                          <td className="text-center py-1.5 px-1.5">
+                            {row.view ? (
+                              <input
+                                type="checkbox"
+                                disabled={!canGrant(row.view)}
+                                checked={Boolean(userForm.permissions[row.view])}
+                                onChange={(e) => setKey(row.view!, e.target.checked)}
+                              />
+                            ) : '—'}
+                          </td>
+                          <td className="text-center py-1.5 px-1.5" title={row.editTitle}>
+                            {row.edit ? (
+                              <input
+                                type="checkbox"
+                                disabled={!canGrant(row.edit)}
+                                checked={Boolean(userForm.permissions[row.edit])}
+                                onChange={(e) => setKey(row.edit!, e.target.checked)}
+                              />
+                            ) : '—'}
+                          </td>
+                          <td className="text-center py-1.5 px-1.5" title={row.createTitle}>
+                            {row.create ? (
+                              <input
+                                type="checkbox"
+                                disabled={!canGrant(row.create)}
+                                checked={Boolean(userForm.permissions[row.create])}
+                                onChange={(e) => setKey(row.create!, e.target.checked)}
+                              />
+                            ) : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -575,7 +643,7 @@ export function AdminPage() {
                       </div>
                     </td>
                     <td className="text-xs">
-                      <div className="font-medium">{u.role === 'admin' ? 'Yönetici' : u.role === 'manager' ? 'Müdür' : 'Eleman'}</div>
+                      <div className="font-medium">{roleLabel(u.role)}</div>
                       <div className="text-[var(--text-subtle)]">{u.employmentType === 'shared' ? 'Ortak Çalışan' : 'İşletme Çalışanı'}</div>
                     </td>
                     <td className="text-xs text-[var(--text-muted)]">

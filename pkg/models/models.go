@@ -8,40 +8,78 @@ import (
 type Role string
 
 const (
-	RoleAdmin    Role = "admin"
-	RoleManager  Role = "manager"
-	RoleEmployee Role = "employee"
+	RoleAdmin      Role = "admin"
+	RoleManager    Role = "manager"
+	RoleAccountant Role = "accountant"
+	RoleEmployee   Role = "employee"
 )
 
+// Permissions implements a strict module-level CRUD matrix (inspired by EspoCRM / Frappe CRM).
+// Employees default to least-privilege: they CANNOT create tables, tasks, or office docs unless explicitly granted.
 type Permissions struct {
+	// Organization & Reports
 	CanManageUsers  bool `json:"canManageUsers"`
 	CanManageGroups bool `json:"canManageGroups"`
-	CanCreateTables bool `json:"canCreateTables"`
 	CanViewReports  bool `json:"canViewReports"`
-	CanViewDeals    bool `json:"canViewDeals"`
-	CanManageDeals  bool `json:"canManageDeals"`
-	CanManageCosts  bool `json:"canManageCosts"`
-	CanManageTasks  bool `json:"canManageTasks"`
-	CanManageFiles  bool `json:"canManageFiles"`
+
+	// Deals (İş Bağlama & Anlaşmalar)
+	CanViewDeals   bool `json:"canViewDeals"`
+	CanManageDeals bool `json:"canManageDeals"`
+
+	// Costs (Maliyet Tablosu)
+	CanViewCosts   bool `json:"canViewCosts"`
+	CanManageCosts bool `json:"canManageCosts"`
+
+	// Tasks (Görev Tablosu)
+	CanViewTasks      bool `json:"canViewTasks"`
+	CanUpdateOwnTasks bool `json:"canUpdateOwnTasks"` // update status of assigned / klasman tasks
+	CanManageTasks    bool `json:"canManageTasks"`    // create, assign, edit all, delete tasks
+
+	// Dynamic Access-Style Tables
+	CanViewTables   bool `json:"canViewTables"`
+	CanEditTables   bool `json:"canEditTables"`   // add/edit rows in ACL-granted tables (NOT schema/create)
+	CanCreateTables bool `json:"canCreateTables"` // create/alter/delete tables
+
+	// Office Suite (Excel / Word / Slides)
+	CanViewDocs   bool `json:"canViewDocs"`
+	CanEditDocs   bool `json:"canEditDocs"`   // edit ACL-granted documents
+	CanCreateDocs bool `json:"canCreateDocs"` // create/delete documents
+
+	// File Portal
+	CanViewFiles   bool `json:"canViewFiles"`
+	CanManageFiles bool `json:"canManageFiles"` // upload/delete portal files
 }
 
 func DefaultPermissions(role Role) Permissions {
 	switch role {
-	case RoleAdmin:
+	case RoleAdmin, RoleManager:
 		return Permissions{
-			CanManageUsers: true, CanManageGroups: true, CanCreateTables: true,
-			CanViewReports: true, CanViewDeals: true, CanManageDeals: true,
-			CanManageCosts: true, CanManageTasks: true, CanManageFiles: true,
+			CanManageUsers: true, CanManageGroups: true, CanViewReports: true,
+			CanViewDeals: true, CanManageDeals: true,
+			CanViewCosts: true, CanManageCosts: true,
+			CanViewTasks: true, CanUpdateOwnTasks: true, CanManageTasks: true,
+			CanViewTables: true, CanEditTables: true, CanCreateTables: true,
+			CanViewDocs: true, CanEditDocs: true, CanCreateDocs: true,
+			CanViewFiles: true, CanManageFiles: true,
 		}
-	case RoleManager:
+	case RoleAccountant:
 		return Permissions{
-			CanManageUsers: true, CanManageGroups: true, CanCreateTables: true,
-			CanViewReports: true, CanViewDeals: true, CanManageDeals: true,
-			CanManageCosts: true, CanManageTasks: true, CanManageFiles: true,
+			CanViewReports: true,
+			CanViewDeals: true,
+			CanViewCosts: true, CanManageCosts: true,
+			CanViewTasks: true, CanUpdateOwnTasks: true,
+			CanViewTables: true, CanEditTables: true, CanCreateTables: true,
+			CanViewDocs: true, CanEditDocs: true, CanCreateDocs: true,
+			CanViewFiles: true, CanManageFiles: true,
 		}
 	default:
+		// Strict least-privilege for Employees:
+		// Sees assigned tasks (can update status) and ACL-shared tables (view only).
+		// Cannot create tables, tasks, costs, deals, office docs, or upload files unless explicitly granted.
 		return Permissions{
-			CanViewDeals: true, CanManageTasks: true, CanManageFiles: true,
+			CanViewTasks:      true,
+			CanUpdateOwnTasks: true,
+			CanViewTables:     true,
 		}
 	}
 }

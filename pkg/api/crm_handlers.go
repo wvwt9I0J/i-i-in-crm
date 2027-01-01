@@ -26,7 +26,8 @@ func (s *Server) handleListDeals(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.Deal{}
 	for _, d := range deals {
-		lv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
+		rawLv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
+		lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
 		if store.CanView(lv) {
 			d.AccessLevel = lv
 			out = append(out, d)
@@ -125,8 +126,9 @@ func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
-	if !store.CanEdit(lv) && !user.Permissions.CanManageDeals {
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
+	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Bu anlaşmayı düzenleme yetkiniz yok")
 		return
 	}
@@ -190,6 +192,10 @@ func (s *Server) handleDeleteDeal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListCosts(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewCosts && !user.Permissions.CanManageCosts {
+		writeError(w, http.StatusForbidden, "Maliyet tablosunu görüntüleme yetkiniz yok")
+		return
+	}
 	items, err := s.store.ListCosts(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Maliyetler alınamadı")
@@ -198,7 +204,8 @@ func (s *Server) handleListCosts(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.CostItem{}
 	for _, c := range items {
-		lv := store.EvaluateAccess(user, c.CompanyID, c.CreatedBy, c.ACL, partnerships)
+		rawLv := store.EvaluateAccess(user, c.CompanyID, c.CreatedBy, c.ACL, partnerships)
+		lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewCosts, user.Permissions.CanManageCosts, user.Permissions.CanManageCosts)
 		if store.CanView(lv) {
 			c.AccessLevel = lv
 			out = append(out, c)
@@ -275,8 +282,9 @@ func (s *Server) handleUpdateCost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
-	if !store.CanEdit(lv) && !user.Permissions.CanManageCosts {
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewCosts, user.Permissions.CanManageCosts, user.Permissions.CanManageCosts)
+	if !store.CanEdit(lv) {
 		writeError(w, http.StatusForbidden, "Düzenleme yetkiniz yok")
 		return
 	}
@@ -327,8 +335,26 @@ func (s *Server) handleDeleteCost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func taskAssignedToUser(user *models.User, t models.TaskItem) bool {
+	if t.AssignedUserID != "" && t.AssignedUserID == user.ID {
+		return true
+	}
+	if t.AssignedGroupID != "" {
+		for _, gid := range user.GroupIDs {
+			if gid == t.AssignedGroupID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewTasks && !user.Permissions.CanUpdateOwnTasks && !user.Permissions.CanManageTasks {
+		writeError(w, http.StatusForbidden, "Görev tablosunu görüntüleme yetkiniz yok")
+		return
+	}
 	items, err := s.store.ListTasks(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Görevler alınamadı")
@@ -337,10 +363,28 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	partnerships, _ := s.store.ListPartnerships(r.Context())
 	out := []models.TaskItem{}
 	for _, t := range items {
-		lv := store.EvaluateAccess(user, t.CompanyID, t.CreatedBy, t.ACL, partnerships)
-		if t.AssignedUserID == user.ID && lv == "none" {
-			lv = "edit"
+		assigned := taskAssignedToUser(user, t)
+		if user.Role == models.RoleEmployee && !user.Permissions.CanManageTasks {
+			// Employees only see tasks assigned to them, their klasman, or explicitly granted in ACL
+			explicit := (t.ACL.UserAccess != nil && t.ACL.UserAccess[user.ID] != "")
+			if !explicit && t.ACL.GroupAccess != nil {
+				for _, gid := range user.GroupIDs {
+					if t.ACL.GroupAccess[gid] != "" {
+						explicit = true
+						break
+					}
+				}
+			}
+			if !assigned && !explicit {
+				continue
+			}
 		}
+		rawLv := store.EvaluateAccess(user, t.CompanyID, t.CreatedBy, t.ACL, partnerships)
+		if assigned && rawLv == "none" {
+			rawLv = "edit"
+		}
+		canEditTask := user.Permissions.CanManageTasks || (assigned && user.Permissions.CanUpdateOwnTasks)
+		lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewTasks || assigned, canEditTask, user.Permissions.CanManageTasks)
 		if store.CanView(lv) {
 			t.AccessLevel = lv
 			out = append(out, t)
@@ -409,12 +453,15 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
-	if existing.AssignedUserID == user.ID {
-		lv = "edit"
+	assigned := taskAssignedToUser(user, *existing)
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	if assigned && rawLv == "none" {
+		rawLv = "edit"
 	}
-	if !store.CanEdit(lv) && !user.Permissions.CanManageTasks {
-		writeError(w, http.StatusForbidden, "Görev düzenleme yetkiniz yok")
+	canManage := user.Role == models.RoleAdmin || user.Permissions.CanManageTasks
+	canUpdateStatus := canManage || (assigned && user.Permissions.CanUpdateOwnTasks)
+	if !canUpdateStatus || !store.CanView(rawLv) {
+		writeError(w, http.StatusForbidden, "Bu görevi düzenleme yetkiniz yok")
 		return
 	}
 	var body models.TaskItem
@@ -422,12 +469,22 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Geçersiz veri")
 		return
 	}
-	body.ID = id
-	body.CreatedBy = existing.CreatedBy
-	body.CreatedAt = existing.CreatedAt
+	if !canManage {
+		// Employees without CanManageTasks may ONLY update task status on their assigned/klasman task
+		nextStatus := security.CleanText(body.Status, 24)
+		body = *existing
+		if nextStatus != "" {
+			body.Status = nextStatus
+		}
+	} else {
+		body.ID = id
+		body.CreatedBy = existing.CreatedBy
+		body.CreatedAt = existing.CreatedAt
+		body.Title = security.CleanText(body.Title, 180)
+		body.Description = security.CleanText(body.Description, 1000)
+	}
 	body.UpdatedAt = time.Now().UTC()
-	body.Title = security.CleanText(body.Title, 180)
-	body.Description = security.CleanText(body.Description, 1000)
+	lv := store.EffectiveLevel(user, rawLv, true, canUpdateStatus, canManage)
 	if err := s.store.UpdateTask(r.Context(), &body); err != nil {
 		writeError(w, http.StatusInternalServerError, "Güncellenemedi")
 		return
@@ -439,6 +496,10 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanManageTasks {
+		writeError(w, http.StatusForbidden, "Görev silme yetkiniz yok")
+		return
+	}
 	id := r.PathValue("id")
 	existing, _ := s.store.GetTask(r.Context(), id)
 	if existing == nil {
