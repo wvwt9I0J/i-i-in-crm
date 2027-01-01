@@ -1,0 +1,289 @@
+package models
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type Role string
+
+const (
+	RoleAdmin    Role = "admin"
+	RoleManager  Role = "manager"
+	RoleEmployee Role = "employee"
+)
+
+type Permissions struct {
+	CanManageUsers  bool `json:"canManageUsers"`
+	CanManageGroups bool `json:"canManageGroups"`
+	CanCreateTables bool `json:"canCreateTables"`
+	CanViewReports  bool `json:"canViewReports"`
+	CanViewDeals    bool `json:"canViewDeals"`
+	CanManageDeals  bool `json:"canManageDeals"`
+	CanManageCosts  bool `json:"canManageCosts"`
+	CanManageTasks  bool `json:"canManageTasks"`
+	CanManageFiles  bool `json:"canManageFiles"`
+}
+
+func DefaultPermissions(role Role) Permissions {
+	switch role {
+	case RoleAdmin:
+		return Permissions{
+			CanManageUsers: true, CanManageGroups: true, CanCreateTables: true,
+			CanViewReports: true, CanViewDeals: true, CanManageDeals: true,
+			CanManageCosts: true, CanManageTasks: true, CanManageFiles: true,
+		}
+	case RoleManager:
+		return Permissions{
+			CanManageUsers: true, CanManageGroups: true, CanCreateTables: true,
+			CanViewReports: true, CanViewDeals: true, CanManageDeals: true,
+			CanManageCosts: true, CanManageTasks: true, CanManageFiles: true,
+		}
+	default:
+		return Permissions{
+			CanViewDeals: true, CanManageTasks: true, CanManageFiles: true,
+		}
+	}
+}
+
+// AccessRule controls granular visibility and edit rights per resource.
+// Access level strings: "none", "view", "edit", "manage".
+type AccessRule struct {
+	Scope       string            `json:"scope"`                 // "all" | "company" | "partnership" | "restricted"
+	CompanyIDs  []string          `json:"companyIds,omitempty"`
+	RoleAccess  map[string]string `json:"roleAccess,omitempty"`  // "manager" | "employee" -> "view" | "edit" | "manage"
+	GroupAccess map[string]string `json:"groupAccess,omitempty"` // groupId (klasman) -> "view" | "edit" | "manage"
+	UserAccess  map[string]string `json:"userAccess,omitempty"`  // userId -> "view" | "edit" | "manage"
+}
+
+type WidgetConfig struct {
+	ID      string `json:"id"`
+	Visible bool   `json:"visible"`
+}
+
+type UserPreferences struct {
+	Theme            string         `json:"theme"`            // "paper" | "graphite" | "obsidian"
+	Accent           string         `json:"accent"`           // "ink" | "emerald" | "terracotta" | "cobalt" | "amber"
+	Density          string         `json:"density"`          // "comfortable" | "compact"
+	SidebarCollapsed bool           `json:"sidebarCollapsed"`
+	ShowCharts       bool           `json:"showCharts"`
+	DashboardWidgets []WidgetConfig `json:"dashboardWidgets"`
+}
+
+func DefaultPreferences() UserPreferences {
+	return UserPreferences{
+		Theme:            "paper",
+		Accent:           "ink",
+		Density:          "comfortable",
+		SidebarCollapsed: false,
+		ShowCharts:       true,
+		DashboardWidgets: []WidgetConfig{
+			{ID: "kpis", Visible: true},
+			{ID: "charts", Visible: true},
+			{ID: "deals", Visible: true},
+			{ID: "tasks", Visible: true},
+			{ID: "costs", Visible: true},
+		},
+	}
+}
+
+type Company struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Code        string    `json:"code"`
+	Sector      string    `json:"sector"`
+	TaxNo       string    `json:"taxNo"`
+	Address     string    `json:"address"`
+	Phone       string    `json:"phone"`
+	Notes       string    `json:"notes"`
+	IsActive    bool      `json:"isActive"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type Partnership struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	CompanyIDs  []string  `json:"companyIds"`
+	Notes       string    `json:"notes"`
+	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Group represents a "Klasman" (e.g. Satış Grubu, Operasyon, Finans).
+type Group struct {
+	ID                 string      `json:"id"`
+	Name               string      `json:"name"`
+	CompanyID          string      `json:"companyId"` // empty means shared across partnership
+	Color              string      `json:"color"`
+	Description        string      `json:"description"`
+	DefaultPermissions Permissions `json:"defaultPermissions"`
+	CreatedBy          string      `json:"createdBy"`
+	CreatedAt          time.Time   `json:"createdAt"`
+}
+
+type User struct {
+	ID             string          `json:"id"`
+	Username       string          `json:"username"`
+	PasswordHash   string          `json:"-"`
+	DisplayName    string          `json:"displayName"`
+	Title          string          `json:"title"`
+	Role           Role            `json:"role"`
+	EmploymentType string          `json:"employmentType"` // "company" | "shared"
+	CompanyIDs     []string        `json:"companyIds"`
+	GroupIDs       []string        `json:"groupIds"`
+	Permissions    Permissions     `json:"permissions"`
+	Preferences    UserPreferences `json:"preferences"`
+	IsActive       bool            `json:"isActive"`
+	CreatedBy      string          `json:"createdBy"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	LastLoginAt    *time.Time      `json:"lastLoginAt,omitempty"`
+}
+
+type Deal struct {
+	ID             string     `json:"id"`
+	Folder         string     `json:"folder"`
+	CompanyID      string     `json:"companyId"`
+	PartnershipID  string     `json:"partnershipId,omitempty"`
+	BusinessName   string     `json:"businessName"`
+	ContactName    string     `json:"contactName"`
+	ContactPhone   string     `json:"contactPhone"`
+	ContactEmail   string     `json:"contactEmail"`
+	Address        string     `json:"address"`
+	DurationMonths int        `json:"durationMonths"`
+	DurationDays   int        `json:"durationDays"`
+	StartAt        time.Time  `json:"startAt"`
+	EndAt          time.Time  `json:"endAt"`
+	ContractValue  float64    `json:"contractValue"`
+	EstimatedCost  float64    `json:"estimatedCost"`
+	Currency       string     `json:"currency"`
+	Status         string     `json:"status"` // "active" | "draft" | "completed" | "cancelled"
+	Notes          string     `json:"notes"`
+	AssignedUserID string     `json:"assignedUserId,omitempty"`
+	ACL            AccessRule `json:"acl"`
+	CreatedBy      string     `json:"createdBy"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+
+	// Computed fields returned by API
+	RemainingDays   int     `json:"remainingDays"`
+	RemainingHours  int     `json:"remainingHours"`
+	ProgressPercent float64 `json:"progressPercent"`
+	ComputedStatus  string  `json:"computedStatus"`
+	AccessLevel     string  `json:"accessLevel,omitempty"`
+}
+
+type CostItem struct {
+	ID          string     `json:"id"`
+	CompanyID   string     `json:"companyId"`
+	DealID      string     `json:"dealId,omitempty"`
+	Category    string     `json:"category"`
+	Title       string     `json:"title"`
+	UnitCost    float64    `json:"unitCost"`
+	Quantity    float64    `json:"quantity"`
+	Total       float64    `json:"total"`
+	Currency    string     `json:"currency"`
+	CostDate    string     `json:"costDate"` // YYYY-MM-DD
+	Status      string     `json:"status"`   // "planned" | "pending" | "paid" | "cancelled"
+	Notes       string     `json:"notes"`
+	ACL         AccessRule `json:"acl"`
+	CreatedBy   string     `json:"createdBy"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	AccessLevel string     `json:"accessLevel,omitempty"`
+}
+
+type TaskItem struct {
+	ID              string     `json:"id"`
+	CompanyID       string     `json:"companyId"`
+	DealID          string     `json:"dealId,omitempty"`
+	Title           string     `json:"title"`
+	Description     string     `json:"description"`
+	AssignedUserID  string     `json:"assignedUserId,omitempty"`
+	AssignedGroupID string     `json:"assignedGroupId,omitempty"`
+	Priority        string     `json:"priority"` // "low" | "medium" | "high" | "urgent"
+	Status          string     `json:"status"`   // "todo" | "in_progress" | "review" | "done"
+	DueAt           string     `json:"dueAt,omitempty"`
+	ACL             AccessRule `json:"acl"`
+	CreatedBy       string     `json:"createdBy"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+	AccessLevel     string     `json:"accessLevel,omitempty"`
+}
+
+type TableColumn struct {
+	Key      string   `json:"key"`
+	Label    string   `json:"label"`
+	Type     string   `json:"type"` // "text"|"number"|"currency"|"date"|"datetime"|"select"|"checkbox"|"phone"|"email"
+	Options  []string `json:"options,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Width    int      `json:"width,omitempty"`
+}
+
+type CustomTable struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Folder      string        `json:"folder"`
+	CompanyID   string        `json:"companyId"`
+	Columns     []TableColumn `json:"columns"`
+	ACL         AccessRule    `json:"acl"`
+	RowCount    int           `json:"rowCount,omitempty"`
+	CreatedBy   string        `json:"createdBy"`
+	CreatedAt   time.Time     `json:"createdAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
+	AccessLevel string        `json:"accessLevel,omitempty"`
+}
+
+type CustomRow struct {
+	ID        string         `json:"id"`
+	TableID   string         `json:"tableId"`
+	Data      map[string]any `json:"data"`
+	CreatedBy string         `json:"createdBy"`
+	CreatedAt time.Time      `json:"createdAt"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+}
+
+type OfficeDoc struct {
+	ID          string          `json:"id"`
+	Kind        string          `json:"kind"` // "excel" | "word" | "slides"
+	Title       string          `json:"title"`
+	Folder      string          `json:"folder"`
+	CompanyID   string          `json:"companyId"`
+	Content     json.RawMessage `json:"content"`
+	ACL         AccessRule      `json:"acl"`
+	CreatedBy   string          `json:"createdBy"`
+	CreatedAt   time.Time       `json:"createdAt"`
+	UpdatedAt   time.Time       `json:"updatedAt"`
+	AccessLevel string          `json:"accessLevel,omitempty"`
+}
+
+type PortalFile struct {
+	ID               string     `json:"id"`
+	OriginalName     string     `json:"originalName"`
+	MimeType         string     `json:"mimeType"`
+	OriginalSize     int64      `json:"originalSize"`
+	CompressedSize   int64      `json:"compressedSize"`
+	CompressionRatio float64    `json:"compressionRatio"`
+	SHA256           string     `json:"sha256"`
+	StorageBackend   string     `json:"storageBackend"` // "blob" | "postgres" | "local"
+	StorageKey       string     `json:"storageKey"`
+	CompanyID        string     `json:"companyId"`
+	DealID           string     `json:"dealId,omitempty"`
+	Folder           string     `json:"folder"`
+	ACL              AccessRule `json:"acl"`
+	UploadedBy       string     `json:"uploadedBy"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	AccessLevel      string     `json:"accessLevel,omitempty"`
+}
+
+type AuditLog struct {
+	ID            string    `json:"id"`
+	ActorID       string    `json:"actorId"`
+	ActorUsername string    `json:"actorUsername"`
+	Action        string    `json:"action"`
+	Resource      string    `json:"resource"`
+	ResourceID    string    `json:"resourceId"`
+	IP            string    `json:"ip"`
+	Detail        string    `json:"detail"`
+	CreatedAt     time.Time `json:"createdAt"`
+}

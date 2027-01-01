@@ -1,0 +1,203 @@
+package api_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"bdy-crm/internal/api"
+	"bdy-crm/internal/config"
+	"bdy-crm/internal/models"
+	"bdy-crm/internal/store"
+)
+
+func setupTestServer(t *testing.T) *api.Server {
+	t.Helper()
+	cfg := &config.Config{
+		AppEnv:               "development",
+		JWTSecret:            []byte("test-secret-key-32-bytes-minimum-ok"),
+		AdminUsername:        "ALLAH48",
+		AdminPassword:        "Aynenkanka1881?/",
+		AdminDisplayName:     "Admin",
+		PortalMaxUploadBytes: 4 * 1024 * 1024,
+		PortalMaxDecompBytes: 20 * 1024 * 1024,
+		LocalDataDir:         t.TempDir(),
+	}
+	st, err := store.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("store init: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return api.NewServer(cfg, st)
+}
+
+func doReq(srv http.Handler, method, path string, body any, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, r)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "BDY-CRM")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFullCRMWorkflowAndSecurity(t *testing.T) {
+	srv := setupTestServer(t)
+
+	// 1. SQLi attempt on login fails cleanly
+	rec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "' OR '1'='1",
+		"password": "' OR '1'='1",
+	}, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on SQLi login, got %d", rec.Code)
+	}
+
+	// 2. CSRF cross-origin POST blocked
+	csrfReq := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ALLAH48","password":"x"}`))
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfRec := httptest.NewRecorder()
+	srv.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin CSRF, got %d", csrfRec.Code)
+	}
+
+	// 3. Valid Admin Login -> HttpOnly cookie
+	rec = doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48",
+		"password": "Aynenkanka1881?/",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	adminCookies := rec.Result().Cookies()
+	if len(adminCookies) == 0 || !adminCookies[0].HttpOnly {
+		t.Fatalf("expected HttpOnly session cookie")
+	}
+
+	// 4. Create 2 Companies + Partnership + Klasman (Satış Grubu) + Employee
+	c1Rec := doReq(srv, "POST", "/api/companies", map[string]any{"name": "İşletme Alfa", "code": "ALFA"}, adminCookies)
+	c2Rec := doReq(srv, "POST", "/api/companies", map[string]any{"name": "İşletme Beta", "code": "BETA"}, adminCookies)
+	var c1, c2 models.Company
+	_ = json.Unmarshal(c1Rec.Body.Bytes(), &c1)
+	_ = json.Unmarshal(c2Rec.Body.Bytes(), &c2)
+
+	pRec := doReq(srv, "POST", "/api/partnerships", map[string]any{
+		"name": "Alfa-Beta Ortaklığı", "companyIds": []string{c1.ID, c2.ID},
+	}, adminCookies)
+	if pRec.Code != http.StatusCreated {
+		t.Fatalf("partnership create failed: %d", pRec.Code)
+	}
+
+	gRec := doReq(srv, "POST", "/api/groups", map[string]any{
+		"name": "Satış Grubu", "companyId": c1.ID,
+	}, adminCookies)
+	var grp models.Group
+	_ = json.Unmarshal(gRec.Body.Bytes(), &grp)
+
+	uRec := doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "satis_ali", "password": "Password123!", "displayName": "Ali Satış",
+		"role": "employee", "employmentType": "company",
+		"companyIds": []string{c1.ID}, "groupIds": []string{grp.ID},
+	}, adminCookies)
+	if uRec.Code != http.StatusCreated {
+		t.Fatalf("user create failed: %d %s", uRec.Code, uRec.Body.String())
+	}
+
+	// 5. Create restricted custom table: Satış Grubu has VIEW ONLY
+	tRec := doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "Gizli Fiyat Listesi", "companyId": c1.ID,
+		"columns": []map[string]any{{"key": "urun", "label": "Ürün", "type": "text"}},
+		"acl": map[string]any{
+			"scope":       "restricted",
+			"groupAccess": map[string]string{grp.ID: "view"},
+		},
+	}, adminCookies)
+	var tbl models.CustomTable
+	_ = json.Unmarshal(tRec.Body.Bytes(), &tbl)
+
+	// Login as employee satis_ali -> can VIEW table, BLOCKED from inserting row
+	empLogin := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "satis_ali", "password": "Password123!"}, nil)
+	empCookies := empLogin.Result().Cookies()
+
+	readRec := doReq(srv, "GET", "/api/tables/"+tbl.ID+"/rows", nil, empCookies)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("employee view expected 200, got %d", readRec.Code)
+	}
+	writeRec := doReq(srv, "POST", "/api/tables/"+tbl.ID+"/rows", map[string]any{"data": map[string]any{"urun": "Test"}}, empCookies)
+	if writeRec.Code != http.StatusForbidden {
+		t.Fatalf("employee write on view-only table expected 403, got %d", writeRec.Code)
+	}
+
+	// 6. Deal countdown computation
+	now := time.Now().UTC()
+	dRec := doReq(srv, "POST", "/api/deals", map[string]any{
+		"businessName": "Merkez Kafe", "companyId": c1.ID, "folder": "2027",
+		"durationMonths": 3, "startAt": now, "endAt": now.Add(90 * 24 * time.Hour), "contractValue": 120000,
+	}, adminCookies)
+	var deal models.Deal
+	_ = json.Unmarshal(dRec.Body.Bytes(), &deal)
+	if deal.RemainingDays < 88 || deal.ComputedStatus != "active" {
+		t.Fatalf("unexpected deal countdown: days=%d status=%s", deal.RemainingDays, deal.ComputedStatus)
+	}
+
+	// 7. Portal ZIP upload & high-speed streaming inflate
+	originalPayload := bytes.Repeat([]byte("BDY-PORTAL-HIGH-SPEED-INFLATE-DATA-"), 2000)
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	fw, _ := zw.Create("rapor.txt")
+	_, _ = fw.Write(originalPayload)
+	_ = zw.Close()
+
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	part, _ := mw.CreateFormFile("file", "rapor.txt.zip")
+	_, _ = part.Write(zipBuf.Bytes())
+	_ = mw.WriteField("originalName", "rapor.txt")
+	_ = mw.WriteField("mimeType", "text/plain")
+	_ = mw.WriteField("compressed", "true")
+	_ = mw.WriteField("companyId", c1.ID)
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest("POST", "/api/portal/upload", &mp)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("X-Requested-With", "BDY-CRM")
+	for _, c := range adminCookies {
+		upReq.AddCookie(c)
+	}
+	upRec := httptest.NewRecorder()
+	srv.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("portal upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var pf models.PortalFile
+	_ = json.Unmarshal(upRec.Body.Bytes(), &pf)
+	if pf.CompressionRatio < 90 {
+		t.Fatalf("expected high ZIP savings ratio, got %.1f%%", pf.CompressionRatio)
+	}
+
+	// Stream back through Portal -> must match original byte-for-byte
+	streamRec := doReq(srv, "GET", "/api/portal/stream/"+pf.ID, nil, adminCookies)
+	if streamRec.Code != http.StatusOK {
+		t.Fatalf("portal stream failed: %d", streamRec.Code)
+	}
+	if !bytes.Equal(streamRec.Body.Bytes(), originalPayload) {
+		t.Fatalf("portal decompressed bytes mismatch: got %d want %d", streamRec.Body.Len(), len(originalPayload))
+	}
+}

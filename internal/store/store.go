@@ -1,0 +1,287 @@
+package store
+
+import (
+	"context"
+	"math"
+	"slices"
+	"time"
+
+	"bdy-crm/internal/config"
+	"bdy-crm/internal/models"
+	"bdy-crm/internal/security"
+
+	"github.com/google/uuid"
+)
+
+type Store interface {
+	Close()
+	BackendName() string
+	EnsureAdminSeed(ctx context.Context, cfg *config.Config) error
+
+	ListUsers(ctx context.Context) ([]models.User, error)
+	GetUserByID(ctx context.Context, id string) (*models.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*models.User, error)
+	CreateUser(ctx context.Context, u *models.User) error
+	UpdateUser(ctx context.Context, u *models.User) error
+	DeleteUser(ctx context.Context, id string) error
+	UpdateUserLastLogin(ctx context.Context, id string, t time.Time) error
+	UpdateUserPreferences(ctx context.Context, id string, prefs models.UserPreferences) error
+
+	ListCompanies(ctx context.Context) ([]models.Company, error)
+	CreateCompany(ctx context.Context, c *models.Company) error
+	UpdateCompany(ctx context.Context, c *models.Company) error
+	DeleteCompany(ctx context.Context, id string) error
+
+	ListPartnerships(ctx context.Context) ([]models.Partnership, error)
+	CreatePartnership(ctx context.Context, p *models.Partnership) error
+	UpdatePartnership(ctx context.Context, p *models.Partnership) error
+	DeletePartnership(ctx context.Context, id string) error
+
+	ListGroups(ctx context.Context) ([]models.Group, error)
+	CreateGroup(ctx context.Context, g *models.Group) error
+	UpdateGroup(ctx context.Context, g *models.Group) error
+	DeleteGroup(ctx context.Context, id string) error
+
+	ListDeals(ctx context.Context) ([]models.Deal, error)
+	GetDeal(ctx context.Context, id string) (*models.Deal, error)
+	CreateDeal(ctx context.Context, d *models.Deal) error
+	UpdateDeal(ctx context.Context, d *models.Deal) error
+	DeleteDeal(ctx context.Context, id string) error
+
+	ListCosts(ctx context.Context) ([]models.CostItem, error)
+	GetCost(ctx context.Context, id string) (*models.CostItem, error)
+	CreateCost(ctx context.Context, c *models.CostItem) error
+	UpdateCost(ctx context.Context, c *models.CostItem) error
+	DeleteCost(ctx context.Context, id string) error
+
+	ListTasks(ctx context.Context) ([]models.TaskItem, error)
+	GetTask(ctx context.Context, id string) (*models.TaskItem, error)
+	CreateTask(ctx context.Context, t *models.TaskItem) error
+	UpdateTask(ctx context.Context, t *models.TaskItem) error
+	DeleteTask(ctx context.Context, id string) error
+
+	ListCustomTables(ctx context.Context) ([]models.CustomTable, error)
+	GetCustomTable(ctx context.Context, id string) (*models.CustomTable, error)
+	CreateCustomTable(ctx context.Context, t *models.CustomTable) error
+	UpdateCustomTable(ctx context.Context, t *models.CustomTable) error
+	DeleteCustomTable(ctx context.Context, id string) error
+
+	ListCustomRows(ctx context.Context, tableID string) ([]models.CustomRow, error)
+	CreateCustomRow(ctx context.Context, r *models.CustomRow) error
+	UpdateCustomRow(ctx context.Context, r *models.CustomRow) error
+	DeleteCustomRow(ctx context.Context, tableID, rowID string) error
+
+	ListOfficeDocs(ctx context.Context, kind string) ([]models.OfficeDoc, error)
+	GetOfficeDoc(ctx context.Context, id string) (*models.OfficeDoc, error)
+	CreateOfficeDoc(ctx context.Context, d *models.OfficeDoc) error
+	UpdateOfficeDoc(ctx context.Context, d *models.OfficeDoc) error
+	DeleteOfficeDoc(ctx context.Context, id string) error
+
+	ListPortalFiles(ctx context.Context) ([]models.PortalFile, error)
+	GetPortalFile(ctx context.Context, id string) (*models.PortalFile, error)
+	CreatePortalFile(ctx context.Context, f *models.PortalFile, zipData []byte) error
+	GetPortalFileBlob(ctx context.Context, id string) ([]byte, error)
+	DeletePortalFile(ctx context.Context, id string) error
+
+	AddAuditLog(ctx context.Context, l *models.AuditLog) error
+	ListAuditLogs(ctx context.Context, limit int) ([]models.AuditLog, error)
+}
+
+func New(ctx context.Context, cfg *config.Config) (Store, error) {
+	if cfg.DatabaseURL != "" {
+		st, err := NewPostgresStore(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return nil, err
+		}
+		if err := st.EnsureAdminSeed(ctx, cfg); err != nil {
+			st.Close()
+			return nil, err
+		}
+		return st, nil
+	}
+	st, err := NewLocalStore(cfg.LocalDataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.EnsureAdminSeed(ctx, cfg); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func BuildAdminUser(cfg *config.Config) (*models.User, error) {
+	username := cfg.AdminUsername
+	if username == "" {
+		username = "admin"
+	}
+	password := cfg.AdminPassword
+	if password == "" {
+		password = "ChangeMe123!"
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return &models.User{
+		ID:             uuid.NewString(),
+		Username:       username,
+		PasswordHash:   hash,
+		DisplayName:    cfg.AdminDisplayName,
+		Title:          "Sistem Yöneticisi",
+		Role:           models.RoleAdmin,
+		EmploymentType: "shared",
+		CompanyIDs:     []string{},
+		GroupIDs:       []string{},
+		Permissions:    models.DefaultPermissions(models.RoleAdmin),
+		Preferences:    models.DefaultPreferences(),
+		IsActive:       true,
+		CreatedBy:      "system",
+		CreatedAt:      time.Now().UTC(),
+	}, nil
+}
+
+func accessRank(level string) int {
+	switch level {
+	case "manage":
+		return 3
+	case "edit":
+		return 2
+	case "view":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func maxLevel(a, b string) string {
+	if accessRank(b) > accessRank(a) {
+		return b
+	}
+	return a
+}
+
+func EffectiveCompanyIDs(user *models.User, partnerships []models.Partnership, includePartners bool) []string {
+	set := make(map[string]struct{})
+	for _, cid := range user.CompanyIDs {
+		if cid != "" {
+			set[cid] = struct{}{}
+		}
+	}
+	if includePartners || user.EmploymentType == "shared" {
+		for _, p := range partnerships {
+			belongs := false
+			for _, cid := range p.CompanyIDs {
+				if _, ok := set[cid]; ok {
+					belongs = true
+					break
+				}
+			}
+			if belongs {
+				for _, cid := range p.CompanyIDs {
+					set[cid] = struct{}{}
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for cid := range set {
+		out = append(out, cid)
+	}
+	return out
+}
+
+func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl models.AccessRule, partnerships []models.Partnership) string {
+	if user == nil || !user.IsActive {
+		return "none"
+	}
+	if user.Role == models.RoleAdmin {
+		return "manage"
+	}
+	level := "none"
+	if createdBy != "" && createdBy == user.ID {
+		level = "manage"
+	}
+	if acl.UserAccess != nil {
+		if lv, ok := acl.UserAccess[user.ID]; ok {
+			level = maxLevel(level, lv)
+		}
+	}
+	if acl.GroupAccess != nil {
+		for _, gid := range user.GroupIDs {
+			if lv, ok := acl.GroupAccess[gid]; ok {
+				level = maxLevel(level, lv)
+			}
+		}
+	}
+	if acl.RoleAccess != nil {
+		if lv, ok := acl.RoleAccess[string(user.Role)]; ok {
+			level = maxLevel(level, lv)
+		}
+	}
+	if acl.Scope == "restricted" {
+		return level
+	}
+
+	includePartners := acl.Scope == "partnership" || user.EmploymentType == "shared"
+	effCompanies := EffectiveCompanyIDs(user, partnerships, includePartners)
+	targetCompanies := append([]string{}, acl.CompanyIDs...)
+	if resourceCompanyID != "" && !slices.Contains(targetCompanies, resourceCompanyID) {
+		targetCompanies = append(targetCompanies, resourceCompanyID)
+	}
+	companyMatch := len(targetCompanies) == 0 || acl.Scope == "all"
+	if !companyMatch {
+		for _, tc := range targetCompanies {
+			if slices.Contains(effCompanies, tc) {
+				companyMatch = true
+				break
+			}
+		}
+	}
+	if companyMatch {
+		if user.Role == models.RoleManager {
+			level = maxLevel(level, "manage")
+		} else {
+			level = maxLevel(level, "view")
+		}
+	}
+	return level
+}
+
+func CanView(level string) bool   { return accessRank(level) >= 1 }
+func CanEdit(level string) bool   { return accessRank(level) >= 2 }
+func CanManage(level string) bool { return accessRank(level) >= 3 }
+
+func EnrichDeal(d *models.Deal) {
+	now := time.Now().UTC()
+	totalDur := d.EndAt.Sub(d.StartAt)
+	if totalDur <= 0 {
+		totalDur = time.Duration(max(d.DurationDays, 1)) * 24 * time.Hour
+	}
+	if d.DurationDays <= 0 {
+		d.DurationDays = int(math.Ceil(totalDur.Hours() / 24.0))
+	}
+	rem := d.EndAt.Sub(now)
+	if rem > 0 {
+		d.RemainingDays = int(rem.Hours() / 24.0)
+		d.RemainingHours = int(math.Mod(rem.Hours(), 24.0))
+	} else {
+		d.RemainingDays = 0
+		d.RemainingHours = 0
+	}
+	elapsed := now.Sub(d.StartAt)
+	if elapsed <= 0 {
+		d.ProgressPercent = 0
+	} else if elapsed >= totalDur {
+		d.ProgressPercent = 100
+	} else {
+		d.ProgressPercent = math.Round((elapsed.Seconds()/totalDur.Seconds())*1000) / 10
+	}
+	d.ComputedStatus = d.Status
+	if d.Status == "active" {
+		if now.After(d.EndAt) {
+			d.ComputedStatus = "expired"
+		} else if d.RemainingDays <= 14 {
+			d.ComputedStatus = "expiring"
+		}
+	}
+}

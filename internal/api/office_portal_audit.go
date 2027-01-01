@@ -1,0 +1,326 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"bdy-crm/internal/models"
+	"bdy-crm/internal/security"
+	"bdy-crm/internal/store"
+
+	"github.com/google/uuid"
+)
+
+// OFFICE DOCS (Excel / Word / Slides)
+func (s *Server) handleListDocs(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	kind := r.URL.Query().Get("kind")
+	docs, err := s.store.ListOfficeDocs(r.Context(), kind)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Belgeler alınamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	out := []models.OfficeDoc{}
+	for _, d := range docs {
+		lv := store.EvaluateAccess(user, d.CompanyID, d.CreatedBy, d.ACL, partnerships)
+		if store.CanView(lv) {
+			d.AccessLevel = lv
+			out = append(out, d)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetDoc(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	id := r.PathValue("id")
+	doc, _ := s.store.GetOfficeDoc(r.Context(), id)
+	if doc == nil {
+		writeError(w, http.StatusNotFound, "Belge bulunamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	lv := store.EvaluateAccess(user, doc.CompanyID, doc.CreatedBy, doc.ACL, partnerships)
+	if !store.CanView(lv) {
+		writeError(w, http.StatusForbidden, "Bu belgeye erişim yetkiniz yok")
+		return
+	}
+	doc.AccessLevel = lv
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleCreateDoc(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	var body models.OfficeDoc
+	if err := decodeJSON(w, r, 2*1024*1024, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Geçersiz belge verisi")
+		return
+	}
+	switch body.Kind {
+	case "excel", "word", "slides":
+	default:
+		writeError(w, http.StatusBadRequest, "Belge türü excel, word veya slides olmalıdır")
+		return
+	}
+	body.Title = security.CleanText(body.Title, 160)
+	if body.Title == "" {
+		body.Title = "Yeni Belge"
+	}
+	if body.Folder == "" {
+		body.Folder = "Genel"
+	}
+	if body.ACL.Scope == "" {
+		body.ACL.Scope = "company"
+	}
+	if len(body.Content) == 0 {
+		body.Content = json.RawMessage(`{}`)
+	}
+	now := time.Now().UTC()
+	d := &models.OfficeDoc{
+		ID:        uuid.NewString(),
+		Kind:      body.Kind,
+		Title:     body.Title,
+		Folder:    security.CleanText(body.Folder, 80),
+		CompanyID: security.CleanText(body.CompanyID, 64),
+		Content:   body.Content,
+		ACL:       body.ACL,
+		CreatedBy: user.ID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.store.CreateOfficeDoc(r.Context(), d); err != nil {
+		writeError(w, http.StatusInternalServerError, "Belge oluşturulamadı")
+		return
+	}
+	d.AccessLevel = "manage"
+	s.audit(r.Context(), r, user, "create", "office_"+d.Kind, d.ID, d.Title)
+	writeJSON(w, http.StatusCreated, d)
+}
+
+func (s *Server) handleUpdateDoc(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	id := r.PathValue("id")
+	existing, _ := s.store.GetOfficeDoc(r.Context(), id)
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "Belge bulunamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	if !store.CanEdit(lv) {
+		writeError(w, http.StatusForbidden, "Bu belgeyi düzenleme yetkiniz yok")
+		return
+	}
+	var body models.OfficeDoc
+	if err := decodeJSON(w, r, 3*1024*1024, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Geçersiz belge verisi")
+		return
+	}
+	if body.Title != "" {
+		existing.Title = security.CleanText(body.Title, 160)
+	}
+	if body.Folder != "" {
+		existing.Folder = security.CleanText(body.Folder, 80)
+	}
+	if body.CompanyID != "" || store.CanManage(lv) {
+		existing.CompanyID = security.CleanText(body.CompanyID, 64)
+	}
+	if len(body.Content) > 0 {
+		existing.Content = body.Content
+	}
+	if store.CanManage(lv) && body.ACL.Scope != "" {
+		existing.ACL = body.ACL
+	}
+	existing.UpdatedAt = time.Now().UTC()
+	if err := s.store.UpdateOfficeDoc(r.Context(), existing); err != nil {
+		writeError(w, http.StatusInternalServerError, "Belge kaydedilemedi")
+		return
+	}
+	existing.AccessLevel = lv
+	writeJSON(w, http.StatusOK, existing)
+}
+
+func (s *Server) handleDeleteDoc(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	id := r.PathValue("id")
+	existing, _ := s.store.GetOfficeDoc(r.Context(), id)
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "Belge bulunamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	if !store.CanManage(lv) {
+		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
+		return
+	}
+	if err := s.store.DeleteOfficeDoc(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "Belge silinemedi")
+		return
+	}
+	s.audit(r.Context(), r, user, "delete", "office_"+existing.Kind, id, existing.Title)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// PORTAL COMPRESSION WALL
+func (s *Server) handleListPortalFiles(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	files, err := s.store.ListPortalFiles(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Portal dosyaları alınamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	out := []models.PortalFile{}
+	for _, f := range files {
+		lv := store.EvaluateAccess(user, f.CompanyID, f.UploadedBy, f.ACL, partnerships)
+		if store.CanView(lv) {
+			f.AccessLevel = lv
+			out = append(out, f)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin && !user.Permissions.CanManageFiles {
+		writeError(w, http.StatusForbidden, "Dosya yükleme yetkiniz yok")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.PortalMaxUploadBytes+512*1024)
+	if err := r.ParseMultipartForm(s.cfg.PortalMaxUploadBytes); err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "Sıkıştırılmış dosya boyutu yükleme sınırını aşıyor")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Dosya bulunamadı")
+		return
+	}
+	defer file.Close()
+
+	origName := security.SanitizeFilename(r.FormValue("originalName"))
+	if origName == "dosya" && header != nil {
+		origName = security.SanitizeFilename(header.Filename)
+	}
+	mimeType := security.CleanText(r.FormValue("mimeType"), 120)
+	if !security.AllowedPortalMIME(mimeType) {
+		writeError(w, http.StatusBadRequest, "Güvenlik duvarı: bu dosya türüne izin verilmiyor")
+		return
+	}
+	alreadyZipped := r.FormValue("compressed") == "true"
+
+	raw, err := io.ReadAll(io.LimitReader(file, s.cfg.PortalMaxUploadBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Dosya okunamadı")
+		return
+	}
+
+	res, err := s.portal.PrepareCompressed(raw, origName, alreadyZipped)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var acl models.AccessRule
+	if aclStr := r.FormValue("acl"); aclStr != "" {
+		_ = json.Unmarshal([]byte(aclStr), &acl)
+	}
+	if acl.Scope == "" {
+		acl.Scope = "company"
+	}
+
+	folder := security.CleanText(r.FormValue("folder"), 80)
+	if folder == "" {
+		folder = "Genel"
+	}
+
+	meta := &models.PortalFile{
+		ID:               uuid.NewString(),
+		OriginalName:     origName,
+		MimeType:         mimeType,
+		OriginalSize:     res.OriginalSize,
+		CompressedSize:   res.CompressedSize,
+		CompressionRatio: res.CompressionRatio,
+		SHA256:           res.SHA256,
+		CompanyID:        security.CleanText(r.FormValue("companyId"), 64),
+		DealID:           security.CleanText(r.FormValue("dealId"), 64),
+		Folder:           folder,
+		ACL:              acl,
+		UploadedBy:       user.ID,
+		CreatedAt:        time.Now().UTC(),
+	}
+
+	if err := s.portal.Persist(r.Context(), meta, res.ZipBytes); err != nil {
+		writeError(w, http.StatusInternalServerError, "Portal depolama hatası: "+err.Error())
+		return
+	}
+	meta.AccessLevel = "manage"
+	s.audit(r.Context(), r, user, "portal_upload", "portal_file", meta.ID, meta.OriginalName)
+	writeJSON(w, http.StatusCreated, meta)
+}
+
+func (s *Server) handlePortalStream(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	id := r.PathValue("id")
+	meta, _ := s.store.GetPortalFile(r.Context(), id)
+	if meta == nil {
+		writeError(w, http.StatusNotFound, "Dosya bulunamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	lv := store.EvaluateAccess(user, meta.CompanyID, meta.UploadedBy, meta.ACL, partnerships)
+	if !store.CanView(lv) {
+		writeError(w, http.StatusForbidden, "Bu dosyaya erişim yetkiniz yok")
+		return
+	}
+	download := r.URL.Query().Get("download") == "1"
+	if err := s.portal.StreamDecompressed(r.Context(), w, r, meta, download); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) handleDeletePortalFile(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	id := r.PathValue("id")
+	meta, _ := s.store.GetPortalFile(r.Context(), id)
+	if meta == nil {
+		writeError(w, http.StatusNotFound, "Dosya bulunamadı")
+		return
+	}
+	partnerships, _ := s.store.ListPartnerships(r.Context())
+	lv := store.EvaluateAccess(user, meta.CompanyID, meta.UploadedBy, meta.ACL, partnerships)
+	if !store.CanManage(lv) {
+		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
+		return
+	}
+	s.portal.DeleteExternal(r.Context(), meta)
+	if err := s.store.DeletePortalFile(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "Dosya silinemedi")
+		return
+	}
+	s.audit(r.Context(), r, user, "delete", "portal_file", id, meta.OriginalName)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// AUDIT LOG (Admin only)
+func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
+	if user.Role != models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Güvenlik denetim kayıtları yalnızca yöneticiye açıktır")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	logs, err := s.store.ListAuditLogs(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Denetim kayıtları alınamadı")
+		return
+	}
+	writeJSON(w, http.StatusOK, logs)
+}
