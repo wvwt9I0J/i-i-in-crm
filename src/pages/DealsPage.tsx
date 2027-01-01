@@ -3,6 +3,7 @@ import { Download, Folder, Plus, Search, Trash2, X } from 'lucide-react'
 import { apiFetch, formatCurrency } from '../lib/api'
 import { exportRowsToCSV } from '../lib/export'
 import { useAuth } from '../context/AuthContext'
+import { canSeeFinancials } from '../lib/permissions'
 import { PermissionPicker } from '../components/PermissionPicker'
 import type { AccessRule, Deal } from '../types/crm'
 
@@ -59,6 +60,7 @@ export function DealsPage() {
   useEffect(() => { load() }, [])
 
   const canCreate = user?.role === 'admin' || user?.permissions.canManageDeals
+  const showMoney = canSeeFinancials(user)
   const compMap = Object.fromEntries(companies.map((c) => [c.id, c.name]))
   const userMap = Object.fromEntries(users.map((u) => [u.id, u.displayName]))
 
@@ -270,7 +272,7 @@ export function DealsPage() {
                 <th>Süre</th>
                 <th>Başlangıç — Bitiş</th>
                 <th>Kalan Süre & İlerleme</th>
-                <th className="text-right">Anlaşma / Maliyet</th>
+                {showMoney && <th className="text-right">Anlaşma / Maliyet</th>}
                 <th className="text-right">İşlem</th>
               </tr>
             </thead>
@@ -317,12 +319,14 @@ export function DealsPage() {
                         <div className="h-full" style={{ width: `${d.progressPercent}%`, background: badgeColor }} />
                       </div>
                     </td>
-                    <td className="text-right font-mono-num whitespace-nowrap">
-                      <div className="font-medium">{formatCurrency(d.contractValue, d.currency)}</div>
-                      {d.estimatedCost > 0 && (
-                        <div className="text-[11px] text-[var(--text-subtle)]">Maliyet: {formatCurrency(d.estimatedCost, d.currency)}</div>
-                      )}
-                    </td>
+                    {showMoney && (
+                      <td className="text-right font-mono-num whitespace-nowrap">
+                        <div className="font-medium">{formatCurrency(d.contractValue, d.currency)}</div>
+                        {d.estimatedCost > 0 && (
+                          <div className="text-[11px] text-[var(--text-subtle)]">Maliyet: {formatCurrency(d.estimatedCost, d.currency)}</div>
+                        )}
+                      </td>
+                    )}
                     <td className="text-right whitespace-nowrap">
                       {(d.accessLevel === 'edit' || d.accessLevel === 'manage') && (
                         <button onClick={() => openEdit(d)} className="crm-btn crm-btn-ghost !py-1 !px-2 text-xs">

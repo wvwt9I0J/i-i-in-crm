@@ -7,6 +7,7 @@ import {
   canSeeDeals,
   canSeeDocs,
   canSeeFiles,
+  canSeeFinancials,
   canSeeReports,
   canSeeTables,
   canSeeTasks,
@@ -27,6 +28,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
   const [loading, setLoading] = useState(true)
 
   const allowReports = canSeeReports(user)
+  const allowFinancials = canSeeFinancials(user)
   const allowDeals = canSeeDeals(user)
   const allowCosts = canSeeCosts(user)
   const allowTasks = canSeeTasks(user)
@@ -81,12 +83,13 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
 
   const kpiCards: { key: string; icon: React.ReactNode; label: string; value: string; sub: string; subColor?: string }[] = []
   if (allowDeals) {
+    const activeCount = fDeals.filter((d) => d.computedStatus === 'active' || d.computedStatus === 'expiring').length
     kpiCards.push({
       key: 'deals',
       icon: <Briefcase size={13} />,
-      label: 'Anlaşma Hacmi',
-      value: formatCurrency(totalDealRev),
-      sub: `${fDeals.filter((d) => d.computedStatus === 'active' || d.computedStatus === 'expiring').length} aktif iş bağlandı`,
+      label: allowFinancials ? 'Anlaşma Hacmi' : 'Aktif Anlaşmalar',
+      value: allowFinancials ? formatCurrency(totalDealRev) : String(activeCount),
+      sub: allowFinancials ? `${activeCount} aktif iş bağlandı` : `Toplam ${fDeals.length} anlaşma kaydı (₺ gizli)`,
     })
   }
   if (allowCosts) {
@@ -196,7 +199,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
                     <th>Süre</th>
                     <th>Kalan Süre</th>
                     <th>Bitiş</th>
-                    <th className="text-right">Tutar</th>
+                    {allowFinancials && <th className="text-right">Tutar</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -219,7 +222,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (tab: NavTab) => voi
                       <td className="text-xs font-mono-num text-[var(--text-muted)]">
                         {new Date(d.endAt).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}
                       </td>
-                      <td className="text-right font-mono-num font-medium">{formatCurrency(d.contractValue, d.currency)}</td>
+                      {allowFinancials && <td className="text-right font-mono-num font-medium">{formatCurrency(d.contractValue, d.currency)}</td>}
                     </tr>
                   ))}
                 </tbody>

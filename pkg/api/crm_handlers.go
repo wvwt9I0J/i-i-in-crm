@@ -30,6 +30,11 @@ func (s *Server) handleListDeals(w http.ResponseWriter, r *http.Request) {
 		lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
 		if store.CanView(lv) {
 			d.AccessLevel = lv
+			// Field-Level Security (FLS): mask financial figures from users without CanViewFinancials
+			if user.Role != models.RoleAdmin && !user.Permissions.CanViewFinancials {
+				d.ContractValue = 0
+				d.EstimatedCost = 0
+			}
 			out = append(out, d)
 		}
 	}
@@ -522,7 +527,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
 	user := security.UserFromContext(r.Context())
-	if user.Role != models.RoleAdmin && !user.Permissions.CanViewReports {
+	if user.Role != models.RoleAdmin && (!user.Permissions.CanViewReports || !user.Permissions.CanViewFinancials) {
 		writeError(w, http.StatusForbidden, "İstatistik raporlarını görüntüleme yetkiniz yok")
 		return
 	}

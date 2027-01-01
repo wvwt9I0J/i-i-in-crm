@@ -448,3 +448,86 @@ func TestStrictRoleRBACEnforcement(t *testing.T) {
 		t.Fatalf("accountant create task expected 403, got %d", r.Code)
 	}
 }
+
+func TestFLSFinancialMaskingCompanyIsolationAndPreview(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	// Create 2 companies + partnership
+	var c1, c2 models.Company
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "03 Ajans"}, adminCookies).Body.Bytes(), &c1)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "BDY Company"}, adminCookies).Body.Bytes(), &c2)
+	doReq(srv, "POST", "/api/partnerships", map[string]any{"name": "03+BDY", "companyIds": []string{c1.ID, c2.ID}}, adminCookies)
+
+	// Try creating employee with illegal escalated flags -> EnforceRoleCeiling MUST strip them
+	eRec := doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "izole_elaman", "password": "Password123!", "displayName": "İzole Eleman",
+		"role": "employee", "employmentType": "company", "companyIds": []string{c1.ID},
+		"permissions": map[string]bool{
+			"canViewDeals": true, "canViewFinancials": true, "canViewReports": true,
+			"canCreateTables": true, "canManageTasks": true, "canViewCosts": true,
+		},
+	}, adminCookies)
+	var emp models.User
+	_ = json.Unmarshal(eRec.Body.Bytes(), &emp)
+	if emp.Permissions.CanCreateTables || emp.Permissions.CanViewFinancials || emp.Permissions.CanViewReports || emp.Permissions.CanManageTasks || emp.Permissions.CanViewCosts {
+		t.Fatalf("role ceiling failed to strip forbidden employee perms: %+v", emp.Permissions)
+	}
+
+	// Create a high-value deal in c1 and another in c2
+	now := time.Now().UTC()
+	doReq(srv, "POST", "/api/deals", map[string]any{
+		"businessName": "03 Musterisi", "companyId": c1.ID, "startAt": now, "endAt": now.Add(30 * 24 * time.Hour),
+		"contractValue": 500000, "estimatedCost": 120000,
+	}, adminCookies)
+	doReq(srv, "POST", "/api/deals", map[string]any{
+		"businessName": "BDY Gizli Musteri", "companyId": c2.ID, "startAt": now, "endAt": now.Add(30 * 24 * time.Hour),
+		"contractValue": 900000, "estimatedCost": 200000,
+	}, adminCookies)
+
+	empCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "izole_elaman", "password": "Password123!"}, nil).Result().Cookies()
+
+	// Single-company employee sees ONLY c1 in workspace, NOT c2
+	wsRec := doReq(srv, "GET", "/api/workspace", nil, empCookies)
+	var ws struct {
+		Companies []models.Company `json:"companies"`
+	}
+	_ = json.Unmarshal(wsRec.Body.Bytes(), &ws)
+	if len(ws.Companies) != 1 || ws.Companies[0].ID != c1.ID {
+		t.Fatalf("single-company employee company leak: got %d companies", len(ws.Companies))
+	}
+
+	// Deals FLS: sees only c1 deal AND contractValue/estimatedCost MUST be 0!
+	dRec := doReq(srv, "GET", "/api/deals", nil, empCookies)
+	var deals []models.Deal
+	_ = json.Unmarshal(dRec.Body.Bytes(), &deals)
+	if len(deals) != 1 || deals[0].BusinessName != "03 Musterisi" {
+		t.Fatalf("expected only c1 deal, got %+v", deals)
+	}
+	if deals[0].ContractValue != 0 || deals[0].EstimatedCost != 0 {
+		t.Fatalf("FLS financial leak! expected 0/0, got %.2f/%.2f", deals[0].ContractValue, deals[0].EstimatedCost)
+	}
+
+	// Admin View-As-User read-only preview works on GET and blocks POST
+	pReq := httptest.NewRequest("GET", "/api/workspace", nil)
+	pReq.Header.Set("X-Preview-User-Id", emp.ID)
+	for _, c := range adminCookies { pReq.AddCookie(c) }
+	pRec := httptest.NewRecorder()
+	srv.ServeHTTP(pRec, pReq)
+	if pRec.Code != http.StatusOK || pRec.Header().Get("X-Preview-Active") != "izole_elaman" {
+		t.Fatalf("admin preview failed: code=%d header=%s", pRec.Code, pRec.Header().Get("X-Preview-Active"))
+	}
+
+	pMut := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(`{"title":"No"}`))
+	pMut.Header.Set("Content-Type", "application/json")
+	pMut.Header.Set("X-Requested-With", "BDY-CRM")
+	pMut.Header.Set("X-Preview-User-Id", emp.ID)
+	for _, c := range adminCookies { pMut.AddCookie(c) }
+	pMutRec := httptest.NewRecorder()
+	srv.ServeHTTP(pMutRec, pMut)
+	if pMutRec.Code != http.StatusForbidden {
+		t.Fatalf("preview mutation must be 403, got %d", pMutRec.Code)
+	}
+}

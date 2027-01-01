@@ -173,7 +173,9 @@ func EffectiveCompanyIDs(user *models.User, partnerships []models.Partnership, i
 			set[cid] = struct{}{}
 		}
 	}
-	if includePartners || user.EmploymentType == "shared" {
+	// Only expand to partnered companies if user is explicitly a "shared" (ortak) employee
+	// OR the resource itself is explicitly shared at partnership level.
+	if user.EmploymentType == "shared" || includePartners {
 		for _, p := range partnerships {
 			belongs := false
 			for _, cid := range p.CompanyIDs {

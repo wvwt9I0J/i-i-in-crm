@@ -22,7 +22,7 @@ func (s *Server) handleListCompanies(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Role != models.RoleAdmin {
 		partnerships, _ := s.store.ListPartnerships(r.Context())
-		eff := store.EffectiveCompanyIDs(user, partnerships, true)
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
 		out := []models.Company{}
 		for _, c := range companies {
 			if slices.Contains(eff, c.ID) {
@@ -201,7 +201,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Role != models.RoleAdmin {
 		partnerships, _ := s.store.ListPartnerships(r.Context())
-		eff := store.EffectiveCompanyIDs(user, partnerships, true)
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
 		out := []models.Group{}
 		for _, g := range groups {
 			if g.CompanyID == "" || slices.Contains(eff, g.CompanyID) {
@@ -298,7 +298,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Role != models.RoleAdmin {
 		partnerships, _ := s.store.ListPartnerships(r.Context())
-		eff := store.EffectiveCompanyIDs(user, partnerships, true)
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
 		out := []models.User{}
 		for _, u := range users {
 			if u.ID == user.ID {
@@ -376,7 +376,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		// Prevent privilege escalation: a manager cannot grant permissions they do not hold
 		perms = clampPermissions(perms, actor.Permissions)
 	}
-	perms = normalizePermissions(perms)
+	perms = models.EnforceRoleCeiling(role, perms)
 	if body.CompanyIDs == nil {
 		body.CompanyIDs = []string{}
 	}
@@ -455,6 +455,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	target.Title = security.CleanText(body.Title, 80)
 	if actor.Role == models.RoleAdmin && body.Role != "" {
 		target.Role = body.Role
+		target.Permissions = models.EnforceRoleCeiling(target.Role, target.Permissions)
 	}
 	if body.EmploymentType == "shared" || body.EmploymentType == "company" {
 		target.EmploymentType = body.EmploymentType
@@ -470,7 +471,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		if actor.Role != models.RoleAdmin {
 			p = clampPermissions(p, actor.Permissions)
 		}
-		target.Permissions = normalizePermissions(p)
+		target.Permissions = models.EnforceRoleCeiling(target.Role, p)
 	}
 	if body.IsActive != nil && target.ID != actor.ID {
 		target.IsActive = *body.IsActive
@@ -607,6 +608,7 @@ func clampPermissions(target, ceiling models.Permissions) models.Permissions {
 		CanManageUsers:    target.CanManageUsers && ceiling.CanManageUsers,
 		CanManageGroups:   target.CanManageGroups && ceiling.CanManageGroups,
 		CanViewReports:    target.CanViewReports && ceiling.CanViewReports,
+		CanViewFinancials: target.CanViewFinancials && ceiling.CanViewFinancials,
 		CanViewDeals:      target.CanViewDeals && ceiling.CanViewDeals,
 		CanManageDeals:    target.CanManageDeals && ceiling.CanManageDeals,
 		CanViewCosts:      target.CanViewCosts && ceiling.CanViewCosts,

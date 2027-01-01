@@ -206,7 +206,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.ListUsers(r.Context())
 
 	if user.Role != models.RoleAdmin {
-		eff := store.EffectiveCompanyIDs(user, partnerships, true)
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
 		effSet := map[string]bool{}
 		for _, id := range eff {
 			effSet[id] = true

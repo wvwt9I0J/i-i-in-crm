@@ -34,7 +34,7 @@ interface Props {
 }
 
 export function Layout({ activeTab, onNavigate, children }: Props) {
-  const { user, companies, activeCompanyId, setActiveCompanyId, logout, updatePreferences, backend } = useAuth()
+  const { user, previewUserId, exitPreview, companies, activeCompanyId, setActiveCompanyId, logout, updatePreferences, backend } = useAuth()
   const [drawerOpen, setDrawerOpen] = useState(false)
   if (!user) return null
 
@@ -122,6 +122,16 @@ export function Layout({ activeTab, onNavigate, children }: Props) {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {previewUserId && (
+          <div className="no-print px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium border-b" style={{ background: 'var(--warn-bg)', color: 'var(--warn)', borderColor: 'var(--warn)' }}>
+            <span>
+              ÖNİZLEME MODU (Salt Okunur): Şu an <strong>{user.displayName}</strong> ({user.username} · {roleLabel(user.role)}) kullanıcısının ekranını görüyorsunuz.
+            </span>
+            <button onClick={exitPreview} className="crm-btn !py-1 !px-2.5 text-xs" style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }}>
+              Önizlemeden Çık (Yöneticiye Dön)
+            </button>
+          </div>
+        )}
         <header className="no-print h-14 px-6 border-b border-[var(--line)] bg-[var(--surface)] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-sm font-semibold truncate">

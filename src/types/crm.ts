@@ -5,6 +5,7 @@ export interface Permissions {
   canManageUsers: boolean
   canManageGroups: boolean
   canViewReports: boolean
+  canViewFinancials: boolean
   canViewDeals: boolean
   canManageDeals: boolean
   canViewCosts: boolean

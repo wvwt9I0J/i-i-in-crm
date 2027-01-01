@@ -98,6 +98,7 @@ func (s *LocalStore) GetUserByID(ctx context.Context, id string) (*models.User, 
 	for i := range s.data.Users {
 		if s.data.Users[i].ID == id {
 			u := s.data.Users[i]
+			u.Permissions = models.EnforceRoleCeiling(u.Role, u.Permissions)
 			return &u, nil
 		}
 	}
@@ -110,6 +111,7 @@ func (s *LocalStore) GetUserByUsername(ctx context.Context, username string) (*m
 	for i := range s.data.Users {
 		if strings.EqualFold(s.data.Users[i].Username, username) {
 			u := s.data.Users[i]
+			u.Permissions = models.EnforceRoleCeiling(u.Role, u.Permissions)
 			return &u, nil
 		}
 	}

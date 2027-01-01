@@ -161,6 +161,26 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "Oturum sonlandırıldı. Lütfen tekrar giriş yapın.")
 			return
 		}
+		// Admin-only read-only "View As User" preview mode (never allows mutations)
+		if previewID := r.Header.Get("X-Preview-User-Id"); previewID != "" {
+			if user.Role != models.RoleAdmin {
+				writeError(w, http.StatusForbidden, "Önizleme modu yalnızca sistem yöneticisine açıktır")
+				return
+			}
+			if r.Method != http.MethodGet {
+				writeError(w, http.StatusForbidden, "Önizleme modunda veri değiştirilemez (yalnızca salt okunur)")
+				return
+			}
+			target, tErr := s.store.GetUserByID(r.Context(), previewID)
+			if tErr != nil || target == nil {
+				writeError(w, http.StatusNotFound, "Önizlenecek kullanıcı bulunamadı")
+				return
+			}
+			target.Permissions = models.EnforceRoleCeiling(target.Role, target.Permissions)
+			w.Header().Set("X-Preview-Active", target.Username)
+			next(w, r.WithContext(security.WithUser(r.Context(), target)))
+			return
+		}
 		next(w, r.WithContext(security.WithUser(r.Context(), user)))
 	}
 }

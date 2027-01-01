@@ -6,9 +6,22 @@ export class ApiError extends Error {
   }
 }
 
+let activePreviewUserId = ''
+
+export function setApiPreviewUserId(id: string) {
+  activePreviewUserId = id
+}
+
+export function getApiPreviewUserId(): string {
+  return activePreviewUserId
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('X-Requested-With', 'BDY-CRM')
+  if (activePreviewUserId) {
+    headers.set('X-Preview-User-Id', activePreviewUserId)
+  }
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }

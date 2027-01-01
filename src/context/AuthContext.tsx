@@ -1,16 +1,20 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react'
-import { apiFetch } from '../lib/api'
+import { apiFetch, setApiPreviewUserId } from '../lib/api'
 import type { Company, Group, Partnership, User, UserPreferences, WorkspaceData } from '../types/crm'
 
 interface AuthContextValue {
   loading: boolean
   user: User | null
+  realAdminUser: User | null
+  previewUserId: string
+  startPreviewAs: (userId: string) => Promise<void>
+  exitPreview: () => Promise<void>
   companies: Company[]
   partnerships: Partnership[]
   groups: Group[]
   users: User[]
   backend: string
-  activeCompanyId: string // '' means all accessible companies
+  activeCompanyId: string
   setActiveCompanyId: (id: string) => void
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -45,6 +49,8 @@ function applyPrefsToDOM(p: UserPreferences) {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null)
+  const [realAdminUser, setRealAdminUser] = useState<User | null>(null)
+  const [previewUserId, setPreviewUserId] = useState('')
   const [activeCompanyId, setActiveCompanyId] = useState('')
 
   const refreshWorkspace = useCallback(async () => {
@@ -60,19 +66,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       data.user.preferences = mergedPrefs
       applyPrefsToDOM(mergedPrefs)
       setWorkspace(data)
+      if (!previewUserId && data.user.role === 'admin') {
+        setRealAdminUser(data.user)
+      }
     } catch {
       setWorkspace(null)
       applyPrefsToDOM(DEFAULT_PREFS)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [previewUserId])
 
   useEffect(() => {
     refreshWorkspace()
   }, [refreshWorkspace])
 
+  const startPreviewAs = async (uid: string) => {
+    setApiPreviewUserId(uid)
+    setPreviewUserId(uid)
+    setActiveCompanyId('')
+    try {
+      const data = await apiFetch<WorkspaceData>('/api/workspace')
+      data.user.preferences = { ...DEFAULT_PREFS, ...(data.user.preferences || {}) }
+      setWorkspace(data)
+    } catch {
+      setApiPreviewUserId('')
+      setPreviewUserId('')
+    }
+  }
+
+  const exitPreview = async () => {
+    setApiPreviewUserId('')
+    setPreviewUserId('')
+    setActiveCompanyId('')
+    const data = await apiFetch<WorkspaceData>('/api/workspace')
+    data.user.preferences = { ...DEFAULT_PREFS, ...(data.user.preferences || {}) }
+    applyPrefsToDOM(data.user.preferences)
+    setWorkspace(data)
+  }
+
   const login = async (username: string, password: string) => {
+    setApiPreviewUserId('')
+    setPreviewUserId('')
     await apiFetch('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
@@ -81,6 +116,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const logout = async () => {
+    setApiPreviewUserId('')
+    setPreviewUserId('')
+    setRealAdminUser(null)
     await apiFetch('/api/auth/logout', { method: 'POST' })
     setWorkspace(null)
     setActiveCompanyId('')
@@ -88,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const updatePreferences = async (patch: Partial<UserPreferences>) => {
-    if (!workspace) return
+    if (!workspace || previewUserId) return
     const next: UserPreferences = { ...workspace.user.preferences, ...patch }
     applyPrefsToDOM(next)
     setWorkspace({
@@ -110,6 +148,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         loading,
         user: workspace?.user || null,
+        realAdminUser,
+        previewUserId,
+        startPreviewAs,
+        exitPreview,
         companies: workspace?.companies || [],
         partnerships: workspace?.partnerships || [],
         groups: workspace?.groups || [],

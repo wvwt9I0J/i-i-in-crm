@@ -17,10 +17,11 @@ const (
 // Permissions implements a strict module-level CRUD matrix (inspired by EspoCRM / Frappe CRM).
 // Employees default to least-privilege: they CANNOT create tables, tasks, or office docs unless explicitly granted.
 type Permissions struct {
-	// Organization & Reports
-	CanManageUsers  bool `json:"canManageUsers"`
-	CanManageGroups bool `json:"canManageGroups"`
-	CanViewReports  bool `json:"canViewReports"`
+	// Organization & Financial Visibility (Field-Level Security)
+	CanManageUsers    bool `json:"canManageUsers"`
+	CanManageGroups   bool `json:"canManageGroups"`
+	CanViewReports    bool `json:"canViewReports"`
+	CanViewFinancials bool `json:"canViewFinancials"` // Revenue, contract amounts, profit/margin figures (FLS)
 
 	// Deals (İş Bağlama & Anlaşmalar)
 	CanViewDeals   bool `json:"canViewDeals"`
@@ -37,13 +38,13 @@ type Permissions struct {
 
 	// Dynamic Access-Style Tables
 	CanViewTables   bool `json:"canViewTables"`
-	CanEditTables   bool `json:"canEditTables"`   // add/edit rows in ACL-granted tables (NOT schema/create)
-	CanCreateTables bool `json:"canCreateTables"` // create/alter/delete tables
+	CanEditTables   bool `json:"canEditTables"`   // add/edit rows in ACL-granted tables (NOT create/delete table)
+	CanCreateTables bool `json:"canCreateTables"` // create/alter/delete tables (Admin, Manager, Accountant only)
 
 	// Office Suite (Excel / Word / Slides)
 	CanViewDocs   bool `json:"canViewDocs"`
 	CanEditDocs   bool `json:"canEditDocs"`   // edit ACL-granted documents
-	CanCreateDocs bool `json:"canCreateDocs"` // create/delete documents
+	CanCreateDocs bool `json:"canCreateDocs"` // create/delete documents (Admin, Manager, Accountant only)
 
 	// File Portal
 	CanViewFiles   bool `json:"canViewFiles"`
@@ -54,7 +55,7 @@ func DefaultPermissions(role Role) Permissions {
 	switch role {
 	case RoleAdmin, RoleManager:
 		return Permissions{
-			CanManageUsers: true, CanManageGroups: true, CanViewReports: true,
+			CanManageUsers: true, CanManageGroups: true, CanViewReports: true, CanViewFinancials: true,
 			CanViewDeals: true, CanManageDeals: true,
 			CanViewCosts: true, CanManageCosts: true,
 			CanViewTasks: true, CanUpdateOwnTasks: true, CanManageTasks: true,
@@ -64,7 +65,7 @@ func DefaultPermissions(role Role) Permissions {
 		}
 	case RoleAccountant:
 		return Permissions{
-			CanViewReports: true,
+			CanViewReports: true, CanViewFinancials: true,
 			CanViewDeals: true,
 			CanViewCosts: true, CanManageCosts: true,
 			CanViewTasks: true, CanUpdateOwnTasks: true,
@@ -74,14 +75,57 @@ func DefaultPermissions(role Role) Permissions {
 		}
 	default:
 		// Strict least-privilege for Employees:
-		// Sees assigned tasks (can update status) and ACL-shared tables (view only).
-		// Cannot create tables, tasks, costs, deals, office docs, or upload files unless explicitly granted.
+		// Sees assigned tasks (status update) and ACL-shared tables (view only).
+		// Hard-blocked from creating tables/tasks/docs, viewing costs, financials, revenue charts, or managing users.
 		return Permissions{
 			CanViewTasks:      true,
 			CanUpdateOwnTasks: true,
 			CanViewTables:     true,
 		}
 	}
+}
+
+// EnforceRoleCeiling applies hard enterprise CRM security boundaries per role.
+// Guarantees an Employee can NEVER create tables/tasks/docs or view company financials/costs/revenue charts,
+// even for legacy DB records created before permission schema updates.
+func EnforceRoleCeiling(role Role, p Permissions) Permissions {
+	if role == RoleAdmin {
+		return DefaultPermissions(RoleAdmin)
+	}
+	// Normalize implied view permissions first
+	if p.CanManageDeals { p.CanViewDeals = true }
+	if p.CanManageCosts { p.CanViewCosts = true }
+	if p.CanManageTasks { p.CanViewTasks = true; p.CanUpdateOwnTasks = true }
+	if p.CanUpdateOwnTasks { p.CanViewTasks = true }
+	if p.CanCreateTables { p.CanViewTables = true; p.CanEditTables = true }
+	if p.CanEditTables { p.CanViewTables = true }
+	if p.CanCreateDocs { p.CanViewDocs = true; p.CanEditDocs = true }
+	if p.CanEditDocs { p.CanViewDocs = true }
+	if p.CanManageFiles { p.CanViewFiles = true }
+
+	switch role {
+	case RoleEmployee:
+		// Hard ceiling: Employees NEVER create tables/tasks/docs, NEVER see costs/financials/revenue charts, NEVER manage users/groups/deals
+		p.CanManageUsers = false
+		p.CanManageGroups = false
+		p.CanViewReports = false
+		p.CanViewFinancials = false
+		p.CanManageDeals = false
+		p.CanViewCosts = false
+		p.CanManageCosts = false
+		p.CanManageTasks = false
+		p.CanCreateTables = false
+		p.CanCreateDocs = false
+	case RoleAccountant:
+		// Hard ceiling: Accountants manage financials/costs/tables/docs/reports, NEVER manage users/groups/deals/tasks
+		p.CanManageUsers = false
+		p.CanManageGroups = false
+		p.CanManageDeals = false
+		p.CanManageTasks = false
+	case RoleManager:
+		// Managers operate within their assigned company/partnership scope
+	}
+	return p
 }
 
 // AccessRule controls granular visibility and edit rights per resource.

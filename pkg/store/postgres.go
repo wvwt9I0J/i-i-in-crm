@@ -82,24 +82,11 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	}
 	_ = json.Unmarshal(compB, &u.CompanyIDs)
 	_ = json.Unmarshal(grpB, &u.GroupIDs)
-		// Backward-compatible hydration for new granular permission fields on existing accounts
-	if u.Role == models.RoleAdmin || u.Role == models.RoleManager {
+		if u.Role == models.RoleAdmin || u.Role == models.RoleManager || u.Role == models.RoleAccountant {
 		u.Permissions = models.DefaultPermissions(u.Role)
 	}
 	_ = json.Unmarshal(permB, &u.Permissions)
-	if u.Role == models.RoleAdmin {
-		u.Permissions = models.DefaultPermissions(models.RoleAdmin)
-	} else {
-		// Imply view/edit when higher permission was already set on legacy records
-		if u.Permissions.CanManageDeals { u.Permissions.CanViewDeals = true }
-		if u.Permissions.CanManageCosts { u.Permissions.CanViewCosts = true }
-		if u.Permissions.CanManageTasks { u.Permissions.CanViewTasks = true; u.Permissions.CanUpdateOwnTasks = true }
-		if u.Permissions.CanCreateTables { u.Permissions.CanViewTables = true; u.Permissions.CanEditTables = true }
-		if u.Permissions.CanEditTables { u.Permissions.CanViewTables = true }
-		if u.Permissions.CanCreateDocs { u.Permissions.CanViewDocs = true; u.Permissions.CanEditDocs = true }
-		if u.Permissions.CanEditDocs { u.Permissions.CanViewDocs = true }
-		if u.Permissions.CanManageFiles { u.Permissions.CanViewFiles = true }
-	}
+	u.Permissions = models.EnforceRoleCeiling(u.Role, u.Permissions)
 	u.Preferences = models.DefaultPreferences()
 	if len(prefB) > 2 {
 		_ = json.Unmarshal(prefB, &u.Preferences)
