@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"bdy-crm/internal/models"
+	"bdy-crm/pkg/models"
 )
 
 type ctxKey string

@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/models"
-	"bdy-crm/internal/store"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/models"
+	"bdy-crm/pkg/store"
 )
 
 var bufPool = sync.Pool{

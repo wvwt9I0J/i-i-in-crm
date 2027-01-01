@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/models"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/models"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"bdy-crm/internal/models"
+	"bdy-crm/pkg/models"
 
 	"github.com/golang-jwt/jwt/v5"
 )

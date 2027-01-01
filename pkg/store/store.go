@@ -6,9 +6,9 @@ import (
 	"slices"
 	"time"
 
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/models"
-	"bdy-crm/internal/security"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/models"
+	"bdy-crm/pkg/security"
 
 	"github.com/google/uuid"
 )

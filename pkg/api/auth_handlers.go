@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"bdy-crm/internal/models"
-	"bdy-crm/internal/security"
-	"bdy-crm/internal/store"
+	"bdy-crm/pkg/models"
+	"bdy-crm/pkg/security"
+	"bdy-crm/pkg/store"
 )
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

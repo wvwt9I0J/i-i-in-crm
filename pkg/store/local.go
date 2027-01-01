@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/models"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/models"
 )
 
 type localSnapshot struct {

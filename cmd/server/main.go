@@ -9,9 +9,9 @@ import (
 	"syscall"
 	"time"
 
-	crmapi "bdy-crm/internal/api"
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/store"
+	crmapi "bdy-crm/pkg/api"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/store"
 
 	"github.com/joho/godotenv"
 )

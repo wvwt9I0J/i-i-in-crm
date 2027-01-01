@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"time"
 
-	"bdy-crm/internal/config"
-	"bdy-crm/internal/models"
-	"bdy-crm/internal/portal"
-	"bdy-crm/internal/security"
-	"bdy-crm/internal/store"
+	"bdy-crm/pkg/config"
+	"bdy-crm/pkg/models"
+	"bdy-crm/pkg/portal"
+	"bdy-crm/pkg/security"
+	"bdy-crm/pkg/store"
 
 	"github.com/google/uuid"
 )
