@@ -46,7 +46,12 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("X-DNS-Prefetch-Control", "off")
+		h.Set("X-Permitted-Cross-Domain-Policies", "none")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
@@ -97,6 +102,8 @@ func APIRateLimitMiddleware(limiter *RateLimiter, next http.Handler) http.Handle
 		next.ServeHTTP(w, r)
 	})
 }
+
+func NewMutationLimiter() *RateLimiter { return NewRateLimiter(80, time.Minute) }
 
 func NewDefaultLimiters() (loginLimiter *RateLimiter, apiLimiter *RateLimiter) {
 	// Strict brute-force limit on login: 12 attempts per 5 minutes per IP/username

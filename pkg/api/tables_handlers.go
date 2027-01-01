@@ -99,8 +99,10 @@ func (s *Server) handleCreateTable(w http.ResponseWriter, r *http.Request) {
 	if body.Folder == "" {
 		body.Folder = "Genel"
 	}
-	if body.ACL.Scope == "" {
-		body.ACL.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına tablo oluşturulamaz")
+		return
 	}
 	now := time.Now().UTC()
 	t := &models.CustomTable{
@@ -108,9 +110,9 @@ func (s *Server) handleCreateTable(w http.ResponseWriter, r *http.Request) {
 		Name:        body.Name,
 		Description: security.CleanText(body.Description, 400),
 		Folder:      security.CleanText(body.Folder, 80),
-		CompanyID:   security.CleanText(body.CompanyID, 64),
+		CompanyID:   cid,
 		Columns:     cols,
-		ACL:         body.ACL,
+		ACL:         cleanACL,
 		CreatedBy:   user.ID,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -147,12 +149,19 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 	if len(cols) == 0 {
 		cols = existing.Columns
 	}
+	targetComp := security.CleanText(body.CompanyID, 64)
+	if targetComp == "" { targetComp = existing.CompanyID }
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, targetComp, body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: tablo yetkisiz şirket kapsamına taşınamaz")
+		return
+	}
 	existing.Name = security.CleanText(body.Name, 120)
 	existing.Description = security.CleanText(body.Description, 400)
 	existing.Folder = security.CleanText(body.Folder, 80)
-	existing.CompanyID = security.CleanText(body.CompanyID, 64)
+	existing.CompanyID = cid
 	existing.Columns = cols
-	existing.ACL = body.ACL
+	existing.ACL = cleanACL
 	existing.UpdatedAt = time.Now().UTC()
 	if err := s.store.UpdateCustomTable(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "Tablo güncellenemedi")

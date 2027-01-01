@@ -115,10 +115,24 @@ func (s *Server) handleDeleteCompany(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListPartnerships(w http.ResponseWriter, r *http.Request) {
+	user := security.UserFromContext(r.Context())
 	list, err := s.store.ListPartnerships(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Ortaklıklar alınamadı")
 		return
+	}
+	if user.Role != models.RoleAdmin {
+		eff := store.EffectiveCompanyIDs(user, list, false)
+		out := []models.Partnership{}
+		for _, p := range list {
+			for _, cid := range p.CompanyIDs {
+				if slices.Contains(eff, cid) {
+					out = append(out, p)
+					break
+				}
+			}
+		}
+		list = out
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -202,14 +216,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Role != models.RoleAdmin {
 		partnerships, _ := s.store.ListPartnerships(r.Context())
-		eff := store.EffectiveCompanyIDs(user, partnerships, false)
-		out := []models.Group{}
-		for _, g := range groups {
-			if g.CompanyID == "" || slices.Contains(eff, g.CompanyID) {
-				out = append(out, g)
-			}
-		}
-		groups = out
+		groups = filterGroupsForUser(user, groups, partnerships)
 	}
 	writeJSON(w, http.StatusOK, groups)
 }
@@ -243,11 +250,27 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	if color == "" {
 		color = "#0f766e"
 	}
+	compID := security.CleanText(body.CompanyID, 64)
+	if user.Role != models.RoleAdmin {
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
+		if len(eff) == 0 {
+			writeError(w, http.StatusForbidden, "Şirket bağlantınız tanımlı değil")
+			return
+		}
+		if compID == "" {
+			compID = eff[0]
+		} else if !slices.Contains(eff, compID) {
+			s.audit(r.Context(), r, user, "tenant_violation", "group", compID, "foreign_group_create")
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirkete klasman eklenemez")
+			return
+		}
+	}
 	g := &models.Group{
 		ID:                 uuid.NewString(),
 		Name:               body.Name,
 		Department:         dept,
-		CompanyID:          security.CleanText(body.CompanyID, 64),
+		CompanyID:          compID,
 		Color:              color,
 		Description:        security.CleanText(body.Description, 240),
 		DefaultPermissions: body.DefaultPermissions,
@@ -269,6 +292,27 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	allGroups, _ := s.store.ListGroups(r.Context())
+	var existing *models.Group
+	for i := range allGroups {
+		if allGroups[i].ID == id {
+			existing = &allGroups[i]
+			break
+		}
+	}
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "Klasman bulunamadı")
+		return
+	}
+	if user.Role != models.RoleAdmin {
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
+		if existing.CompanyID == "" || !slices.Contains(eff, existing.CompanyID) {
+			s.audit(r.Context(), r, user, "tenant_violation", "group", id, "foreign_group_update")
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin klasmanı düzenlenemez")
+			return
+		}
+	}
 	var body models.Group
 	if err := decodeJSON(w, r, 64*1024, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Geçersiz veri")
@@ -277,6 +321,17 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	body.ID = id
 	body.Name = security.CleanText(body.Name, 80)
 	body.Description = security.CleanText(body.Description, 240)
+	if user.Role != models.RoleAdmin {
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
+		if body.CompanyID == "" {
+			body.CompanyID = existing.CompanyID
+		} else if !slices.Contains(eff, body.CompanyID) {
+			s.audit(r.Context(), r, user, "tenant_violation", "group", body.CompanyID, "foreign_group_move")
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: klasman başka şirkete taşınamaz")
+			return
+		}
+	}
 	if info, ok := models.FindDepartment(body.Department); ok {
 		body.Department = info.Code
 	} else {
@@ -297,6 +352,27 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if user.Role != models.RoleAdmin {
+		allGroups, _ := s.store.ListGroups(r.Context())
+		var existing *models.Group
+		for i := range allGroups {
+			if allGroups[i].ID == id {
+				existing = &allGroups[i]
+				break
+			}
+		}
+		if existing == nil {
+			writeError(w, http.StatusNotFound, "Klasman bulunamadı")
+			return
+		}
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		eff := store.EffectiveCompanyIDs(user, partnerships, false)
+		if existing.CompanyID == "" || !slices.Contains(eff, existing.CompanyID) {
+			s.audit(r.Context(), r, user, "tenant_violation", "group", id, "foreign_group_delete")
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin klasmanı silinemez")
+			return
+		}
+	}
 	if err := s.store.DeleteGroup(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "Klasman silinemedi")
 		return
@@ -517,8 +593,27 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.CompanyIDs == nil {
 		body.CompanyIDs = []string{}
 	}
+	if scopedCompanies, ok := s.companyIDsInActorScope(r.Context(), actor, body.CompanyIDs); !ok {
+		s.audit(r.Context(), r, actor, "tenant_violation", "user", body.Username, "foreign_company_user_create")
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: yetkiniz dışındaki şirkete personel eklenemez")
+		return
+	} else {
+		body.CompanyIDs = scopedCompanies
+	}
 	if body.GroupIDs == nil {
 		body.GroupIDs = []string{}
+	}
+	if actor.Role != models.RoleAdmin && len(body.GroupIDs) > 0 {
+		allGroups, _ := s.store.ListGroups(r.Context())
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		allowedGrps := filterGroupsForUser(actor, allGroups, partnerships)
+		allowedSet := map[string]bool{}
+		for _, g := range allowedGrps { allowedSet[g.ID] = true }
+		cleanGrps := make([]string, 0, len(body.GroupIDs))
+		for _, gid := range body.GroupIDs {
+			if allowedSet[gid] { cleanGrps = append(cleanGrps, gid) }
+		}
+		body.GroupIDs = cleanGrps
 	}
 	normDept, normTitle := models.NormalizeJobAssignment(role, body.Department, security.CleanText(body.Title, 80))
 	if body.AutoAssignGroup && role != models.RoleAdmin && normDept != "" {
@@ -578,6 +673,11 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Yönetici veya başka müdür hesabı düzenlenemez")
 		return
 	}
+	if !s.userInActorScope(r.Context(), actor, target) {
+		s.audit(r.Context(), r, actor, "tenant_violation", "user", id, "foreign_user_update")
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin personeli düzenlenemez")
+		return
+	}
 	var body struct {
 		DisplayName     string              `json:"displayName"`
 		Title           string              `json:"title"`
@@ -611,7 +711,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		target.EmploymentType = body.EmploymentType
 	}
 	if body.CompanyIDs != nil {
-		target.CompanyIDs = body.CompanyIDs
+		scopedCompanies, ok := s.companyIDsInActorScope(r.Context(), actor, body.CompanyIDs)
+		if !ok {
+			s.audit(r.Context(), r, actor, "tenant_violation", "user", id, "foreign_company_assign")
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: personel yetkiniz dışındaki şirkete taşınamaz")
+			return
+		}
+		target.CompanyIDs = scopedCompanies
 	}
 	if body.GroupIDs != nil {
 		target.GroupIDs = body.GroupIDs
@@ -694,8 +800,13 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
 		return
 	}
-	if target.Role == models.RoleAdmin && actor.Role != models.RoleAdmin {
-		writeError(w, http.StatusForbidden, "Yönetici silinemez")
+	if (target.Role == models.RoleAdmin || target.Role == models.RoleManager) && actor.Role != models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Yönetici veya müdür hesabı silinemez")
+		return
+	}
+	if !s.userInActorScope(r.Context(), actor, target) {
+		s.audit(r.Context(), r, actor, "tenant_violation", "user", id, "foreign_user_delete")
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin personeli silinemez")
 		return
 	}
 	if err := s.store.DeleteUser(r.Context(), id); err != nil {
@@ -718,6 +829,11 @@ func (s *Server) handleUnlockUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
 		return
 	}
+	if !s.userInActorScope(r.Context(), actor, target) {
+		s.audit(r.Context(), r, actor, "tenant_violation", "user", id, "foreign_user_unlock")
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin personeline müdahale edilemez")
+		return
+	}
 	if err := s.store.UnlockUser(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "Kilit kaldırılamadı")
 		return
@@ -738,8 +854,13 @@ func (s *Server) handleRevokeUserSessions(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
 		return
 	}
-	if target.Role == models.RoleAdmin && actor.Role != models.RoleAdmin {
-		writeError(w, http.StatusForbidden, "Yönetici oturumu sonlandırılamaz")
+	if (target.Role == models.RoleAdmin || target.Role == models.RoleManager) && actor.Role != models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Yönetici veya müdür oturumu sonlandırılamaz")
+		return
+	}
+	if !s.userInActorScope(r.Context(), actor, target) {
+		s.audit(r.Context(), r, actor, "tenant_violation", "user", id, "foreign_user_revoke")
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin personeline müdahale edilemez")
 		return
 	}
 	if err := s.store.IncrementTokenVersion(r.Context(), id); err != nil {

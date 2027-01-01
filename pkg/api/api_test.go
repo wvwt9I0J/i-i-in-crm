@@ -634,3 +634,202 @@ func TestAssistantManagerAndDepartmentAutoGrouping(t *testing.T) {
 		t.Fatalf("assistant_manager default FLS must mask deal amounts, got %+v", amDeals)
 	}
 }
+
+func TestMultiTenantSecurityAuditAndWAF(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	// Setup 3 companies: 03 Ajans + BDY (partnered) and deneme1 (completely isolated!)
+	var c03, cBDY, cDeneme models.Company
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "03 Ajans"}, adminCookies).Body.Bytes(), &c03)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "BDY company"}, adminCookies).Body.Bytes(), &cBDY)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "deneme1"}, adminCookies).Body.Bytes(), &cDeneme)
+	doReq(srv, "POST", "/api/partnerships", map[string]any{"name": "bdy+03", "companyIds": []string{c03.ID, cBDY.ID}}, adminCookies)
+
+	// Create users: shared manager (03+BDY), BDY-only employee (Onat), BDY-only peer, 03-only employee, deneme1 manager
+	var sharedMgr, onat, bdyPeer, emp03, denemeMgr models.User
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "ortak_mudur", "password": "TestPass123!", "role": "manager",
+		"employmentType": "shared", "companyIds": []string{c03.ID, cBDY.ID},
+	}, adminCookies).Body.Bytes(), &sharedMgr)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "onat_bdy", "password": "TestPass123!", "role": "employee",
+		"employmentType": "company", "companyIds": []string{cBDY.ID}, "autoAssignGroup": true,
+		"department": "satis", "title": "Satış Elemanı",
+	}, adminCookies).Body.Bytes(), &onat)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "bdy_diger", "password": "TestPass123!", "role": "employee",
+		"employmentType": "company", "companyIds": []string{cBDY.ID},
+	}, adminCookies).Body.Bytes(), &bdyPeer)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "emp_03", "password": "TestPass123!", "role": "employee",
+		"employmentType": "company", "companyIds": []string{c03.ID},
+	}, adminCookies).Body.Bytes(), &emp03)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "deneme1_patron", "password": "TestPass123!", "role": "manager",
+		"employmentType": "company", "companyIds": []string{cDeneme.ID},
+	}, adminCookies).Body.Bytes(), &denemeMgr)
+
+	// Admin creates:
+	// (a) 03+BDY Table with roleAccess={"manager":"manage"} — MUST NOT leak to deneme1_patron!
+	var tbl03 models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "03 Gizli Tablo", "companyId": c03.ID,
+		"columns": []map[string]any{{"key": "ad", "label": "Ad", "type": "text"}},
+		"acl": map[string]any{"scope": "company", "companyIds": []string{c03.ID}, "roleAccess": map[string]string{"manager": "manage"}},
+	}, adminCookies).Body.Bytes(), &tbl03)
+
+	// (b) BDY-only Table
+	var tblBDY models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "BDY Özel Tablo", "companyId": cBDY.ID,
+		"columns": []map[string]any{{"key": "ad", "label": "Ad", "type": "text"}},
+		"acl": map[string]any{"scope": "company"},
+	}, adminCookies).Body.Bytes(), &tblBDY)
+
+	// (c) Restricted Table ONLY for Onat
+	var tblOnat models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "Sadece Onat Tablosu", "companyId": cBDY.ID,
+		"columns": []map[string]any{{"key": "ad", "label": "Ad", "type": "text"}},
+		"acl": map[string]any{"scope": "restricted", "userAccess": map[string]string{onat.ID: "edit"}},
+	}, adminCookies).Body.Bytes(), &tblOnat)
+
+	// (d) Unscoped Admin doc (companyId="") — MUST NOT leak to deneme1_patron!
+	var docAdmin models.OfficeDoc
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/docs", map[string]any{
+		"kind": "excel", "title": "Admin Genel", "companyId": "",
+		"acl": map[string]any{"scope": "all"},
+	}, adminCookies).Body.Bytes(), &docAdmin)
+
+	// (e) 03+BDY partnership Office Doc — MUST NOT leak to deneme1_patron!
+	var docPart models.OfficeDoc
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/docs", map[string]any{
+		"kind": "excel", "title": "Ortak Excel", "companyId": c03.ID,
+		"acl": map[string]any{"scope": "partnership", "companyIds": []string{c03.ID, cBDY.ID}, "roleAccess": map[string]string{"manager": "manage"}},
+	}, adminCookies).Body.Bytes(), &docPart)
+
+	// Login all test actors
+	denemeCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "deneme1_patron", "password": "TestPass123!"}, nil).Result().Cookies()
+	sharedCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "ortak_mudur", "password": "TestPass123!"}, nil).Result().Cookies()
+	onatCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "onat_bdy", "password": "TestPass123!"}, nil).Result().Cookies()
+	bdyPeerCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "bdy_diger", "password": "TestPass123!"}, nil).Result().Cookies()
+	emp03Cookies := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "emp_03", "password": "TestPass123!"}, nil).Result().Cookies()
+
+	// AUDIT 1: deneme1_patron MUST see ZERO tables, ZERO docs, ZERO foreign groups, ZERO foreign partnerships!
+	var dTables []models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/tables", nil, denemeCookies).Body.Bytes(), &dTables)
+	if len(dTables) != 0 {
+		t.Fatalf("TENANT LEAK! deneme1_patron saw %d foreign tables: %+v", len(dTables), dTables)
+	}
+	var dDocs []models.OfficeDoc
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/docs", nil, denemeCookies).Body.Bytes(), &dDocs)
+	if len(dDocs) != 0 {
+		t.Fatalf("TENANT LEAK! deneme1_patron saw %d foreign docs: %+v", len(dDocs), dDocs)
+	}
+	var dParts []models.Partnership
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/partnerships", nil, denemeCookies).Body.Bytes(), &dParts)
+	if len(dParts) != 0 {
+		t.Fatalf("TENANT LEAK! deneme1_patron saw foreign partnerships: %+v", dParts)
+	}
+	var dGroups []models.Group
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/groups", nil, denemeCookies).Body.Bytes(), &dGroups)
+	if len(dGroups) != 0 {
+		t.Fatalf("TENANT LEAK! deneme1_patron saw foreign groups: %+v", dGroups)
+	}
+
+	// AUDIT 2: Direct IDOR / BOLA attacks by deneme1_patron MUST ALL BE 403!
+	if r := doReq(srv, "GET", "/api/tables/"+tbl03.ID+"/rows", nil, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("BOLA leak on table rows: %d", r.Code)
+	}
+	if r := doReq(srv, "GET", "/api/docs/"+docPart.ID, nil, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("BOLA leak on office doc: %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/tables", map[string]any{"name": "Inject", "companyId": c03.ID, "columns": []map[string]any{{"key": "a", "label": "A", "type": "text"}}}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant table inject must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/docs", map[string]any{"kind": "word", "title": "Inject", "companyId": cBDY.ID}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant doc inject must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/deals", map[string]any{"businessName": "Inject", "companyId": c03.ID}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant deal inject must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/costs", map[string]any{"title": "Inject", "companyId": c03.ID}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant cost inject must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/tasks", map[string]any{"title": "Inject", "companyId": c03.ID}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant task inject must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/groups", map[string]any{"name": "Inject", "companyId": c03.ID}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant group create must be 403, got %d", r.Code)
+	}
+	if len(onat.GroupIDs) > 0 {
+		if r := doReq(srv, "DELETE", "/api/groups/"+onat.GroupIDs[0], nil, denemeCookies); r.Code != http.StatusForbidden {
+			t.Fatalf("Cross-tenant group delete must be 403, got %d", r.Code)
+		}
+	}
+	if r := doReq(srv, "POST", "/api/users", map[string]any{"username": "rogue03", "password": "TestPass123!", "role": "employee", "companyIds": []string{c03.ID}}, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant user create must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "DELETE", "/api/users/"+onat.ID, nil, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant user delete must be 403, got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/users/"+onat.ID+"/unlock", nil, denemeCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("Cross-tenant user unlock must be 403, got %d", r.Code)
+	}
+
+	// AUDIT 3: Intra-partnership & per-user precision checks!
+	// Shared Manager sees 03 + BDY (tbl03, tblBDY) and partnership docPart, NOT Onat's restricted table
+	var smTables []models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/tables", nil, sharedCookies).Body.Bytes(), &smTables)
+	if len(smTables) != 2 {
+		t.Fatalf("shared manager should see 2 non-restricted 03+BDY tables, got %d", len(smTables))
+	}
+	// Onat (BDY-only) sees tblBDY + tblOnat, NOT tbl03!
+	var onatTables []models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/tables", nil, onatCookies).Body.Bytes(), &onatTables)
+	if len(onatTables) != 2 {
+		t.Fatalf("Onat should see exactly 2 tables (BDY + Onat restricted), got %d", len(onatTables))
+	}
+	// bdyPeer sees ONLY tblBDY (NOT tblOnat, NOT tbl03!)
+	var bpTables []models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/tables", nil, bdyPeerCookies).Body.Bytes(), &bpTables)
+	if len(bpTables) != 1 || bpTables[0].ID != tblBDY.ID {
+		t.Fatalf("bdyPeer must see ONLY tblBDY, got %+v", bpTables)
+	}
+	// emp03 (03-only) sees ONLY tbl03 (NOT tblBDY, NOT tblOnat!)
+	var e03Tables []models.CustomTable
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/tables", nil, emp03Cookies).Body.Bytes(), &e03Tables)
+	if len(e03Tables) != 1 || e03Tables[0].ID != tbl03.ID {
+		t.Fatalf("emp03 must see ONLY tbl03, got %+v", e03Tables)
+	}
+
+	// AUDIT 4: Application WAF Firewall probes MUST ALL BE BLOCKED!
+	wafCases := []struct {
+		method string
+		target string
+		ua     string
+		hdrKey string
+		hdrVal string
+		want   int
+	}{
+		{"GET", "/api/health?q=1'+UNION+SELECT+*+FROM+users--", "Mozilla/5.0", "", "", http.StatusForbidden},
+		{"GET", "/api/tables/..%2f..%2f.env", "Mozilla/5.0", "", "", http.StatusForbidden},
+		{"GET", "/.git/config", "Mozilla/5.0", "", "", http.StatusForbidden},
+		{"GET", "/api/health", "sqlmap/1.7.2", "", "", http.StatusForbidden},
+		{"GET", "/api/health", "Mozilla/5.0", "X-Original-URL", "/api/audit", http.StatusForbidden},
+		{"TRACE", "/api/health", "Mozilla/5.0", "", "", http.StatusMethodNotAllowed},
+	}
+	for _, tc := range wafCases {
+		req := httptest.NewRequest(tc.method, tc.target, nil)
+		req.Header.Set("User-Agent", tc.ua)
+		if tc.hdrKey != "" { req.Header.Set(tc.hdrKey, tc.hdrVal) }
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("WAF failed on %s %s (ua=%s): expected %d got %d", tc.method, tc.target, tc.ua, tc.want, rec.Code)
+		}
+	}
+}

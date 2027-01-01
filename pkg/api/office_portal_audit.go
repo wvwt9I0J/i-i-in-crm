@@ -86,8 +86,10 @@ func (s *Server) handleCreateDoc(w http.ResponseWriter, r *http.Request) {
 	if body.Folder == "" {
 		body.Folder = "Genel"
 	}
-	if body.ACL.Scope == "" {
-		body.ACL.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına belge oluşturulamaz")
+		return
 	}
 	if len(body.Content) == 0 {
 		body.Content = json.RawMessage(`{}`)
@@ -98,9 +100,9 @@ func (s *Server) handleCreateDoc(w http.ResponseWriter, r *http.Request) {
 		Kind:      body.Kind,
 		Title:     body.Title,
 		Folder:    security.CleanText(body.Folder, 80),
-		CompanyID: security.CleanText(body.CompanyID, 64),
+		CompanyID: cid,
 		Content:   body.Content,
-		ACL:       body.ACL,
+		ACL:       cleanACL,
 		CreatedBy: user.ID,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -139,14 +141,21 @@ func (s *Server) handleUpdateDoc(w http.ResponseWriter, r *http.Request) {
 	if body.Folder != "" {
 		existing.Folder = security.CleanText(body.Folder, 80)
 	}
-	if body.CompanyID != "" || store.CanManage(lv) {
-		existing.CompanyID = security.CleanText(body.CompanyID, 64)
-	}
 	if len(body.Content) > 0 {
 		existing.Content = body.Content
 	}
-	if store.CanManage(lv) && body.ACL.Scope != "" {
-		existing.ACL = body.ACL
+	if store.CanManage(lv) {
+		nextComp := security.CleanText(body.CompanyID, 64)
+		if nextComp == "" { nextComp = existing.CompanyID }
+		nextACL := existing.ACL
+		if body.ACL.Scope != "" { nextACL = body.ACL }
+		cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, nextComp, nextACL)
+		if !ok {
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: belge yetkisiz şirket kapsamına taşınamaz")
+			return
+		}
+		existing.CompanyID = cid
+		existing.ACL = cleanACL
 	}
 	existing.UpdatedAt = time.Now().UTC()
 	if err := s.store.UpdateOfficeDoc(r.Context(), existing); err != nil {
@@ -254,8 +263,10 @@ func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
 	if aclStr := r.FormValue("acl"); aclStr != "" {
 		_ = json.Unmarshal([]byte(aclStr), &acl)
 	}
-	if acl.Scope == "" {
-		acl.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(r.FormValue("companyId"), 64), acl)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin portal alanına dosya yüklenemez")
+		return
 	}
 
 	folder := security.CleanText(r.FormValue("folder"), 80)
@@ -271,10 +282,10 @@ func (s *Server) handlePortalUpload(w http.ResponseWriter, r *http.Request) {
 		CompressedSize:   res.CompressedSize,
 		CompressionRatio: res.CompressionRatio,
 		SHA256:           res.SHA256,
-		CompanyID:        security.CleanText(r.FormValue("companyId"), 64),
+		CompanyID:        cid,
 		DealID:           security.CleanText(r.FormValue("dealId"), 64),
 		Folder:           folder,
-		ACL:              acl,
+		ACL:              cleanACL,
 		UploadedBy:       user.ID,
 		CreatedAt:        time.Now().UTC(),
 	}

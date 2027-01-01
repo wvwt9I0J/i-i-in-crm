@@ -16,22 +16,24 @@ import (
 )
 
 type Server struct {
-	cfg          *config.Config
-	store        store.Store
-	portal       *portal.Engine
-	loginLimiter *security.RateLimiter
-	apiLimiter   *security.RateLimiter
-	handler      http.Handler
+	cfg             *config.Config
+	store           store.Store
+	portal          *portal.Engine
+	loginLimiter    *security.RateLimiter
+	apiLimiter      *security.RateLimiter
+	mutationLimiter *security.RateLimiter
+	handler         http.Handler
 }
 
 func NewServer(cfg *config.Config, st store.Store) *Server {
 	loginLim, apiLim := security.NewDefaultLimiters()
 	s := &Server{
-		cfg:          cfg,
-		store:        st,
-		portal:       portal.New(cfg, st),
-		loginLimiter: loginLim,
-		apiLimiter:   apiLim,
+		cfg:             cfg,
+		store:           st,
+		portal:          portal.New(cfg, st),
+		loginLimiter:    loginLim,
+		apiLimiter:      apiLim,
+		mutationLimiter: security.NewMutationLimiter(),
 	}
 	s.handler = s.buildRouter()
 	return s
@@ -132,6 +134,9 @@ func (s *Server) buildRouter() http.Handler {
 
 	var h http.Handler = mux
 	h = security.CSRFOriginMiddleware(s.cfg.AppOrigin, h)
+	h = security.WAFMiddleware(s.mutationLimiter, func(r *http.Request, rule, detail string) {
+		s.audit(r.Context(), r, nil, "waf_block", rule, r.URL.Path, detail)
+	}, h)
 	h = security.APIRateLimitMiddleware(s.apiLimiter, h)
 	h = security.SecurityHeadersMiddleware(h)
 	return h

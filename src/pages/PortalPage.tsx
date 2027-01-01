@@ -37,7 +37,9 @@ export function PortalPage() {
 
   const canUpload = user?.role === 'admin' || user?.permissions.canManageFiles
   const compMap = Object.fromEntries(companies.map((c) => [c.id, c.name]))
-  const visible = activeCompanyId ? files.filter((f) => !f.companyId || f.companyId === activeCompanyId) : files
+  const visible = activeCompanyId
+    ? files.filter((f) => f.companyId === activeCompanyId || (f.acl?.companyIds || []).includes(activeCompanyId))
+    : files
 
   const totalOrig = visible.reduce((s, f) => s + f.originalSize, 0)
   const totalComp = visible.reduce((s, f) => s + f.compressedSize, 0)
@@ -108,9 +110,9 @@ export function PortalPage() {
               <input className="crm-input !py-1.5 !text-xs !w-44" value={folder} onChange={(e) => setFolder(e.target.value)} />
             </div>
             <div>
-              <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Şirket</label>
+              <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Şirket (Zorunlu İzolasyon)</label>
               <select className="crm-input !py-1.5 !text-xs !w-48" value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
-                <option value="">Genel</option>
+                {user?.role === 'admin' && <option value="">Sadece Yönetici (Şirketsiz)</option>}
                 {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>

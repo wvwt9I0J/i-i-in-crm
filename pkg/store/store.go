@@ -199,6 +199,14 @@ func EffectiveCompanyIDs(user *models.User, partnerships []models.Partnership, i
 	return out
 }
 
+// EvaluateAccess enforces a ZERO-TRUST multi-tenant isolation wall BEFORE evaluating any Role/Group/Default grant.
+// Rules:
+//  1. Admin always has "manage" across all tenants.
+//  2. Creator always retains "manage" on resources they created.
+//  3. Unscoped resources (no companyId and no acl.CompanyIDs) NEVER leak across companies — only Admin, creator, or explicit UserAccess can view.
+//  4. Single-company users ("company") ONLY cross into a partner company when the resource is explicitly scoped to "partnership" AND their company belongs to that partnership.
+//  5. Unlinked companies (e.g. "deneme1") NEVER see resources of unrelated companies ("03 Ajans", "BDY company"), even if acl.RoleAccess or legacy acl.Scope=="all" is set.
+//  6. acl.RoleAccess and acl.GroupAccess ONLY apply INSIDE the tenant boundary — never across unrelated tenants.
 func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl models.AccessRule, partnerships []models.Partnership) string {
 	if user == nil || !user.IsActive {
 		return "none"
@@ -206,15 +214,58 @@ func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl 
 	if user.Role == models.RoleAdmin {
 		return "manage"
 	}
+
+	// Build canonical tenant target set for the resource
+	targetCompanies := make([]string, 0, len(acl.CompanyIDs)+1)
+	if resourceCompanyID != "" {
+		targetCompanies = append(targetCompanies, resourceCompanyID)
+	}
+	for _, cid := range acl.CompanyIDs {
+		if cid != "" && !slices.Contains(targetCompanies, cid) {
+			targetCompanies = append(targetCompanies, cid)
+		}
+	}
+
+	// Compute user's direct company boundary and partnership-expanded boundary
+	directCompanies := EffectiveCompanyIDs(user, partnerships, false)
+	partnerCompanies := EffectiveCompanyIDs(user, partnerships, true)
+
+	inDirectBoundary := false
+	inPartnerBoundary := false
+	for _, tc := range targetCompanies {
+		if slices.Contains(directCompanies, tc) {
+			inDirectBoundary = true
+		}
+		if slices.Contains(partnerCompanies, tc) {
+			inPartnerBoundary = true
+		}
+	}
+
+	// Legacy "all" scope is strictly clamped to partnership boundary so unlinked tenants NEVER see foreign data.
+	partnershipShared := acl.Scope == "partnership" || acl.Scope == "all"
+	inTenantBoundary := inDirectBoundary || (partnershipShared && inPartnerBoundary)
+
 	level := "none"
 	if createdBy != "" && createdBy == user.ID {
 		level = "manage"
 	}
+
+	// Explicit per-user share (e.g., granting a specific employee "Onat" access within the same company/partnership, or Admin direct share on unscoped item)
 	if acl.UserAccess != nil {
 		if lv, ok := acl.UserAccess[user.ID]; ok {
-			level = maxLevel(level, lv)
+			if len(targetCompanies) == 0 || inPartnerBoundary {
+				level = maxLevel(level, lv)
+			}
 		}
 	}
+
+	// HARD TENANT WALL: if the user is outside this resource's company/partnership boundary, STOP HERE.
+	// Neither RoleAccess, GroupAccess, nor default company inheritance may cross the tenant wall.
+	if !inTenantBoundary {
+		return level
+	}
+
+	// Inside tenant boundary: evaluate GroupAccess (Klasman) and RoleAccess
 	if acl.GroupAccess != nil {
 		for _, gid := range user.GroupIDs {
 			if lv, ok := acl.GroupAccess[gid]; ok {
@@ -227,38 +278,22 @@ func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl 
 			level = maxLevel(level, lv)
 		}
 	}
+
+	// Restricted scope: ONLY creator, explicit UserAccess, GroupAccess, or RoleAccess within tenant boundary
 	if acl.Scope == "restricted" {
 		return level
 	}
 
-	includePartners := acl.Scope == "partnership" || user.EmploymentType == "shared"
-	effCompanies := EffectiveCompanyIDs(user, partnerships, includePartners)
-	targetCompanies := append([]string{}, acl.CompanyIDs...)
-	if resourceCompanyID != "" && !slices.Contains(targetCompanies, resourceCompanyID) {
-		targetCompanies = append(targetCompanies, resourceCompanyID)
-	}
-	companyMatch := len(targetCompanies) == 0 || acl.Scope == "all"
-	if !companyMatch {
-		for _, tc := range targetCompanies {
-			if slices.Contains(effCompanies, tc) {
-				companyMatch = true
-				break
-			}
-		}
-	}
-	if companyMatch {
-		switch user.Role {
-		case models.RoleManager:
-			level = maxLevel(level, "manage")
-		case models.RoleAssistantManager:
-			level = maxLevel(level, "edit")
-		case models.RoleAccountant:
-			level = maxLevel(level, "view")
-		default:
-			// Employees only inherit "view" on non-restricted company resources if they have no explicit denial;
-			// module-level permission gates still strictly block forbidden modules.
-			level = maxLevel(level, "view")
-		}
+	// Default intra-tenant inheritance (strictly bounded to companies inside the user's tenant boundary)
+	switch user.Role {
+	case models.RoleManager:
+		level = maxLevel(level, "manage")
+	case models.RoleAssistantManager:
+		level = maxLevel(level, "edit")
+	case models.RoleAccountant:
+		level = maxLevel(level, "view")
+	default:
+		level = maxLevel(level, "view")
 	}
 	return level
 }

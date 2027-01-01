@@ -17,9 +17,14 @@ export function OfficePage() {
   const [kind, setKind] = useState<'excel' | 'word' | 'slides'>('excel')
   const [docs, setDocs] = useState<OfficeDoc[]>([])
   const [activeDoc, setActiveDoc] = useState<OfficeDoc | null>(null)
+  const [createCompanyId, setCreateCompanyId] = useState('')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [showAclModal, setShowAclModal] = useState(false)
+
+  useEffect(() => {
+    setCreateCompanyId(activeCompanyId || companies[0]?.id || '')
+  }, [activeCompanyId, companies])
 
   const load = async (k: 'excel' | 'word' | 'slides', pickId?: string) => {
     const list = await apiFetch<OfficeDoc[]>(`/api/docs?kind=${k}`).catch(() => [])
@@ -47,7 +52,7 @@ export function OfficePage() {
         kind,
         title: defaultTitle,
         folder: 'Genel',
-        companyId: activeCompanyId || companies[0]?.id || '',
+        companyId: createCompanyId || activeCompanyId || companies[0]?.id || '',
         content: defaultContent,
         acl: EMPTY_ACL,
       }),
@@ -83,7 +88,10 @@ export function OfficePage() {
     await load(kind)
   }
 
-  const visibleDocs = activeCompanyId ? docs.filter((d) => !d.companyId || d.companyId === activeCompanyId) : docs
+  const compMap = Object.fromEntries(companies.map((c) => [c.id, c.name]))
+  const visibleDocs = activeCompanyId
+    ? docs.filter((d) => d.companyId === activeCompanyId || (d.acl?.companyIds || []).includes(activeCompanyId))
+    : docs
   const canCreateDocs = user?.role === 'admin' || Boolean(user?.permissions.canCreateDocs)
   const readOnly = activeDoc?.accessLevel === 'view'
 
@@ -114,9 +122,22 @@ export function OfficePage() {
         </div>
 
         {canCreateDocs && (
-          <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
-            <Plus size={14} /> Yeni {kind === 'excel' ? 'Tablo' : kind === 'word' ? 'Belge' : 'Sunum'}
-          </button>
+          <div className="flex items-center gap-2">
+            {companies.length > 0 && (
+              <select
+                className="crm-input !w-auto !py-1.5 !text-xs"
+                value={createCompanyId}
+                onChange={(e) => setCreateCompanyId(e.target.value)}
+                title="Yeni belgenin ait olacağı şirket"
+              >
+                {user?.role === 'admin' && <option value="">Sadece Yönetici</option>}
+                {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            )}
+            <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
+              <Plus size={14} /> Yeni {kind === 'excel' ? 'Tablo' : kind === 'word' ? 'Belge' : 'Sunum'}
+            </button>
+          </div>
         )}
       </div>
 
@@ -137,14 +158,14 @@ export function OfficePage() {
               >
                 <div className="text-sm font-medium truncate">{d.title}</div>
                 <div className="text-[11px] text-[var(--text-subtle)] truncate">
-                  {d.folder} Â· {new Date(d.updatedAt).toLocaleDateString('tr-TR')}
+                  {compMap[d.companyId] || 'Yönetici'} · {d.folder} · {new Date(d.updatedAt).toLocaleDateString('tr-TR')}
                 </div>
               </button>
             )
           })}
           {visibleDocs.length === 0 && (
             <div className="text-xs text-[var(--text-subtle)] py-6">
-              HenÃ¼z kayÄ±tlÄ± dosya yok. SaÄŸ Ã¼stten yeni oluÅŸturabilirsiniz.
+              Henüz kayıtlı dosya yok.{canCreateDocs ? ' Sağ üstten yeni oluşturabilirsiniz.' : ''}
             </div>
           )}
         </aside>
@@ -153,10 +174,12 @@ export function OfficePage() {
         <section className="min-w-0 space-y-4">
           {!activeDoc ? (
             <div className="py-16 text-center space-y-3">
-              <p className="text-sm text-[var(--text-muted)]">Bir belge seÃ§in veya yeni oluÅŸturun.</p>
-              <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
-                <Plus size={14} /> Yeni OluÅŸtur
-              </button>
+              <p className="text-sm text-[var(--text-muted)]">Bir belge seçin{canCreateDocs ? ' veya yeni oluşturun' : ''}.</p>
+              {canCreateDocs && (
+                <button onClick={createDoc} className="crm-btn crm-btn-primary text-xs">
+                  <Plus size={14} /> Yeni Oluştur
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -186,7 +209,7 @@ export function OfficePage() {
                 </div>
               </div>
 
-              <Suspense fallback={<div className="py-10 text-xs text-[var(--text-subtle)]">EditÃ¶r yÃ¼kleniyor...</div>}>
+              <Suspense fallback={<div className="py-10 text-xs text-[var(--text-subtle)]">Editör yükleniyor...</div>}>
                 {activeDoc.kind === 'excel' && (
                   <ExcelEditor
                     title={activeDoc.title}
@@ -222,25 +245,25 @@ export function OfficePage() {
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" onClick={() => setShowAclModal(false)}>
           <div className="w-full max-w-xl bg-[var(--surface)] border border-[var(--line)] rounded-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between pb-3 border-b border-[var(--line)]">
-              <h3 className="font-semibold text-sm">Belge EriÅŸim Yetkileri: {activeDoc.title}</h3>
+              <h3 className="font-semibold text-sm">Belge Erişim Yetkileri: {activeDoc.title}</h3>
               <button onClick={() => setShowAclModal(false)} className="crm-btn crm-btn-ghost !p-1"><X size={16} /></button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">KlasÃ¶r</label>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">Klasör</label>
                 <input className="crm-input" value={activeDoc.folder} onChange={(e) => setActiveDoc({ ...activeDoc, folder: e.target.value })} />
               </div>
               <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">Åirket</label>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">Şirket *</label>
                 <select className="crm-input" value={activeDoc.companyId} onChange={(e) => setActiveDoc({ ...activeDoc, companyId: e.target.value })}>
-                  <option value="">Genel</option>
+                  {user?.role === 'admin' && <option value="">Sadece Yönetici (Şirketsiz)</option>}
                   {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
             </div>
             <PermissionPicker value={activeDoc.acl} onChange={(acl) => setActiveDoc({ ...activeDoc, acl })} />
             <div className="flex justify-end gap-2 pt-3 border-t border-[var(--line)]">
-              <button onClick={() => setShowAclModal(false)} className="crm-btn text-xs">Ä°ptal</button>
+              <button onClick={() => setShowAclModal(false)} className="crm-btn text-xs">İptal</button>
               <button
                 onClick={async () => { await saveDoc(activeDoc); setShowAclModal(false) }}
                 className="crm-btn crm-btn-primary text-xs"

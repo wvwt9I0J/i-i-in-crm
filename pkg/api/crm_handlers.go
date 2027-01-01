@@ -83,14 +83,16 @@ func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 	if body.Status == "" {
 		body.Status = "active"
 	}
-	if body.ACL.Scope == "" {
-		body.ACL.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına anlaşma eklenemez")
+		return
 	}
 
 	d := &models.Deal{
 		ID:             uuid.NewString(),
 		Folder:         security.CleanText(body.Folder, 80),
-		CompanyID:      security.CleanText(body.CompanyID, 64),
+		CompanyID:      cid,
 		PartnershipID:  security.CleanText(body.PartnershipID, 64),
 		BusinessName:   body.BusinessName,
 		ContactName:    security.CleanText(body.ContactName, 120),
@@ -107,7 +109,7 @@ func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 		Status:         security.CleanText(body.Status, 24),
 		Notes:          security.CleanText(body.Notes, 2000),
 		AssignedUserID: security.CleanText(body.AssignedUserID, 64),
-		ACL:            body.ACL,
+		ACL:            cleanACL,
 		CreatedBy:      user.ID,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -141,6 +143,21 @@ func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, 128*1024, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Geçersiz veri")
 		return
+	}
+	nextComp := security.CleanText(body.CompanyID, 64)
+	if nextComp == "" { nextComp = existing.CompanyID }
+	nextACL := body.ACL
+	if !store.CanManage(lv) || nextACL.Scope == "" { nextACL = existing.ACL }
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, nextComp, nextACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: anlaşma yetkisiz şirkete taşınamaz")
+		return
+	}
+	body.CompanyID = cid
+	body.ACL = cleanACL
+	if user.Role != models.RoleAdmin && !user.Permissions.CanViewFinancials {
+		body.ContractValue = existing.ContractValue
+		body.EstimatedCost = existing.EstimatedCost
 	}
 	body.ID = id
 	body.CreatedBy = existing.CreatedBy
@@ -182,7 +199,8 @@ func (s *Server) handleDeleteDeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
 		return
@@ -247,13 +265,15 @@ func (s *Server) handleCreateCost(w http.ResponseWriter, r *http.Request) {
 	if body.CostDate == "" {
 		body.CostDate = time.Now().Format("2006-01-02")
 	}
-	if body.ACL.Scope == "" {
-		body.ACL.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına maliyet eklenemez")
+		return
 	}
 	now := time.Now().UTC()
 	c := &models.CostItem{
 		ID:        uuid.NewString(),
-		CompanyID: security.CleanText(body.CompanyID, 64),
+		CompanyID: cid,
 		DealID:    security.CleanText(body.DealID, 64),
 		Category:  security.CleanText(body.Category, 80),
 		Title:     body.Title,
@@ -264,7 +284,7 @@ func (s *Server) handleCreateCost(w http.ResponseWriter, r *http.Request) {
 		CostDate:  security.CleanText(body.CostDate, 20),
 		Status:    security.CleanText(body.Status, 24),
 		Notes:     security.CleanText(body.Notes, 500),
-		ACL:       body.ACL,
+		ACL:       cleanACL,
 		CreatedBy: user.ID,
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -298,6 +318,17 @@ func (s *Server) handleUpdateCost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Geçersiz veri")
 		return
 	}
+	nextComp := security.CleanText(body.CompanyID, 64)
+	if nextComp == "" { nextComp = existing.CompanyID }
+	nextACL := body.ACL
+	if !store.CanManage(lv) || nextACL.Scope == "" { nextACL = existing.ACL }
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, nextComp, nextACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: maliyet yetkisiz şirkete taşınamaz")
+		return
+	}
+	body.CompanyID = cid
+	body.ACL = cleanACL
 	body.ID = id
 	body.CreatedBy = existing.CreatedBy
 	body.CreatedAt = existing.CreatedAt
@@ -327,7 +358,8 @@ func (s *Server) handleDeleteCost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
 		return
@@ -420,13 +452,15 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if body.Status == "" {
 		body.Status = "todo"
 	}
-	if body.ACL.Scope == "" {
-		body.ACL.Scope = "company"
+	cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, security.CleanText(body.CompanyID, 64), body.ACL)
+	if !ok {
+		writeError(w, http.StatusForbidden, "Güvenlik duvarı: başka şirketin alanına görev eklenemez")
+		return
 	}
 	now := time.Now().UTC()
 	t := &models.TaskItem{
 		ID:              uuid.NewString(),
-		CompanyID:       security.CleanText(body.CompanyID, 64),
+		CompanyID:       cid,
 		DealID:          security.CleanText(body.DealID, 64),
 		Title:           body.Title,
 		Description:     security.CleanText(body.Description, 1000),
@@ -435,7 +469,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Priority:        security.CleanText(body.Priority, 20),
 		Status:          security.CleanText(body.Status, 24),
 		DueAt:           security.CleanText(body.DueAt, 32),
-		ACL:             body.ACL,
+		ACL:             cleanACL,
 		CreatedBy:       user.ID,
 		CreatedAt:       now,
 		UpdatedAt:       now,
@@ -482,6 +516,17 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			body.Status = nextStatus
 		}
 	} else {
+		nextComp := security.CleanText(body.CompanyID, 64)
+		if nextComp == "" { nextComp = existing.CompanyID }
+		nextACL := body.ACL
+		if nextACL.Scope == "" { nextACL = existing.ACL }
+		cid, cleanACL, ok := s.enforceTenantWrite(r.Context(), r, user, nextComp, nextACL)
+		if !ok {
+			writeError(w, http.StatusForbidden, "Güvenlik duvarı: görev yetkisiz şirkete taşınamaz")
+			return
+		}
+		body.CompanyID = cid
+		body.ACL = cleanACL
 		body.ID = id
 		body.CreatedBy = existing.CreatedBy
 		body.CreatedAt = existing.CreatedAt
@@ -512,7 +557,8 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partnerships, _ := s.store.ListPartnerships(r.Context())
-	lv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	rawLv := store.EvaluateAccess(user, existing.CompanyID, existing.CreatedBy, existing.ACL, partnerships)
+	lv := store.EffectiveLevel(user, rawLv, user.Permissions.CanViewDeals, user.Permissions.CanManageDeals, user.Permissions.CanManageDeals)
 	if !store.CanManage(lv) {
 		writeError(w, http.StatusForbidden, "Silme yetkiniz yok")
 		return

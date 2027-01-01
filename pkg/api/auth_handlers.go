@@ -230,13 +230,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		partnerships = fPart
 
-		fGrp := []models.Group{}
-		for _, g := range groups {
-			if g.CompanyID == "" || effSet[g.CompanyID] {
-				fGrp = append(fGrp, g)
-			}
-		}
-		groups = fGrp
+		groups = filterGroupsForUser(user, groups, partnerships)
 
 		fUsr := []models.User{}
 		for _, u := range users {

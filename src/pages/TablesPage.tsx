@@ -85,7 +85,7 @@ export function TablesPage() {
   useEffect(() => { if (selectedId) loadRows(selectedId) }, [selectedId])
 
   const visibleTables = useMemo(
-    () => (activeCompanyId ? tables.filter((t) => !t.companyId || t.companyId === activeCompanyId) : tables),
+    () => (activeCompanyId ? tables.filter((t) => t.companyId === activeCompanyId || (t.acl?.companyIds || []).includes(activeCompanyId)) : tables),
     [tables, activeCompanyId]
   )
 
@@ -448,9 +448,9 @@ export function TablesPage() {
                 <input className="crm-input" value={schemaForm.description} onChange={(e) => setSchemaForm({ ...schemaForm, description: e.target.value })} />
               </div>
               <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">Şirket</label>
-                <select className="crm-input" value={schemaForm.companyId} onChange={(e) => setSchemaForm({ ...schemaForm, companyId: e.target.value })}>
-                  <option value="">Genel</option>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">Şirket *</label>
+                <select required={user?.role !== 'admin'} className="crm-input" value={schemaForm.companyId} onChange={(e) => setSchemaForm({ ...schemaForm, companyId: e.target.value })}>
+                  {user?.role === 'admin' && <option value="">Sadece Yönetici (Şirketsiz)</option>}
                   {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>

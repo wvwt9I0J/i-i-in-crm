@@ -58,14 +58,16 @@ export function PermissionPicker({ value, onChange }: Props) {
         </label>
         <select
           className="crm-input"
-          value={rule.scope}
+          value={rule.scope === 'all' ? 'partnership' : rule.scope}
           onChange={(e) => onChange({ ...rule, scope: e.target.value as AccessRule['scope'] })}
         >
-          <option value="company">Bağlı Şirket & Müdürler</option>
-          <option value="partnership">Ortak Şirketler & Ortak Çalışanlar</option>
-          <option value="all">Tüm Kurum (Herkes Görebilir)</option>
+          <option value="company">Yalnızca Seçili Şirket (İzole Duvar)</option>
+          <option value="partnership">Bağlı Ortak Şirketler (İlgisiz Şirketlere Kapalı)</option>
           <option value="restricted">Kısıtlı (Sadece Aşağıdaki Klasman / Kişiler)</option>
         </select>
+        <p className="text-[11px] text-[var(--text-subtle)] mt-1">
+          Şirket duvarı aktiftir: Rol ve klasman yetkileri yalnızca seçili şirket veya bağlı ortaklık içinde geçerlidir, başka şirketlere sızmaz.
+        </p>
       </div>
 
       {companies.length > 0 && (
