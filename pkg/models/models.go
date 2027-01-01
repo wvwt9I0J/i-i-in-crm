@@ -8,10 +8,11 @@ import (
 type Role string
 
 const (
-	RoleAdmin      Role = "admin"
-	RoleManager    Role = "manager"
-	RoleAccountant Role = "accountant"
-	RoleEmployee   Role = "employee"
+	RoleAdmin            Role = "admin"
+	RoleManager          Role = "manager"
+	RoleAssistantManager Role = "assistant_manager"
+	RoleAccountant       Role = "accountant"
+	RoleEmployee         Role = "employee"
 )
 
 // Permissions implements a strict module-level CRUD matrix (inspired by EspoCRM / Frappe CRM).
@@ -62,6 +63,18 @@ func DefaultPermissions(role Role) Permissions {
 			CanViewTables: true, CanEditTables: true, CanCreateTables: true,
 			CanViewDocs: true, CanEditDocs: true, CanCreateDocs: true,
 			CanViewFiles: true, CanManageFiles: true,
+		}
+	case RoleAssistantManager:
+		// Operational deputy: leads Klasman teams, tasks, tables, deals, docs, portal files.
+		// Separation of duties: cannot manage user accounts/passwords or modify company cost ledger;
+		// financial amounts and cost views default off (optional read-only by Admin/Manager).
+		return Permissions{
+			CanManageGroups:   true,
+			CanViewDeals:      true, CanManageDeals: true,
+			CanViewTasks:      true, CanUpdateOwnTasks: true, CanManageTasks: true,
+			CanViewTables:     true, CanEditTables: true, CanCreateTables: true,
+			CanViewDocs:       true, CanEditDocs: true, CanCreateDocs: true,
+			CanViewFiles:      true, CanManageFiles: true,
 		}
 	case RoleAccountant:
 		return Permissions{
@@ -116,6 +129,10 @@ func EnforceRoleCeiling(role Role, p Permissions) Permissions {
 		p.CanManageTasks = false
 		p.CanCreateTables = false
 		p.CanCreateDocs = false
+	case RoleAssistantManager:
+		// Hard ceiling: Assistant Managers NEVER provision/delete users or edit company cost ledger (SoD)
+		p.CanManageUsers = false
+		p.CanManageCosts = false
 	case RoleAccountant:
 		// Hard ceiling: Accountants manage financials/costs/tables/docs/reports, NEVER manage users/groups/deals/tasks
 		p.CanManageUsers = false
@@ -195,7 +212,8 @@ type Partnership struct {
 type Group struct {
 	ID                 string      `json:"id"`
 	Name               string      `json:"name"`
-	CompanyID          string      `json:"companyId"` // empty means shared across partnership
+	Department         string      `json:"department"` // canonical department code (satis, yazilim, grafik, muhasebe, ...)
+	CompanyID          string      `json:"companyId"`  // empty means shared across partnership
 	Color              string      `json:"color"`
 	Description        string      `json:"description"`
 	DefaultPermissions Permissions `json:"defaultPermissions"`
@@ -209,6 +227,7 @@ type User struct {
 	PasswordHash   string          `json:"-"`
 	DisplayName    string          `json:"displayName"`
 	Title          string          `json:"title"`
+	Department     string          `json:"department"` // canonical SQL department code
 	Role           Role            `json:"role"`
 	EmploymentType string          `json:"employmentType"` // "company" | "shared"
 	CompanyIDs     []string        `json:"companyIds"`

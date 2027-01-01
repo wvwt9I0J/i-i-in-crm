@@ -73,7 +73,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	var u models.User
 	var compB, grpB, permB, prefB []byte
 	err := row.Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &u.DisplayName, &u.Title,
+		&u.ID, &u.Username, &u.PasswordHash, &u.DisplayName, &u.Title, &u.Department,
 		&u.Role, &u.EmploymentType, &compB, &grpB, &permB, &prefB,
 		&u.IsActive, &u.FailedAttempts, &u.LockedUntil, &u.TokenVersion, &u.CreatedBy, &u.CreatedAt, &u.LastLoginAt,
 	)
@@ -82,7 +82,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	}
 	_ = json.Unmarshal(compB, &u.CompanyIDs)
 	_ = json.Unmarshal(grpB, &u.GroupIDs)
-		if u.Role == models.RoleAdmin || u.Role == models.RoleManager || u.Role == models.RoleAccountant {
+	if u.Role == models.RoleAdmin || u.Role == models.RoleManager || u.Role == models.RoleAssistantManager || u.Role == models.RoleAccountant {
 		u.Permissions = models.DefaultPermissions(u.Role)
 	}
 	_ = json.Unmarshal(permB, &u.Permissions)
@@ -101,7 +101,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 }
 
 func (s *PostgresStore) ListUsers(ctx context.Context) ([]models.User, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users ORDER BY created_at ASC`)
+	rows, err := s.pool.Query(ctx, `SELECT id, username, password_hash, display_name, title, department, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context) ([]models.User, error) {
 }
 
 func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (*models.User, error) {
-	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE id = $1`, id)
+	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, department, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE id = $1`, id)
 	u, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -127,7 +127,7 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (*models.Use
 }
 
 func (s *PostgresStore) GetUserByUsername(ctx context.Context, username string) (*models.User, error) {
-	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE LOWER(username) = LOWER($1)`, username)
+	row := s.pool.QueryRow(ctx, `SELECT id, username, password_hash, display_name, title, department, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, failed_attempts, locked_until, token_version, created_by, created_at, last_login_at FROM users WHERE LOWER(username) = LOWER($1)`, username)
 	u, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -137,9 +137,9 @@ func (s *PostgresStore) GetUserByUsername(ctx context.Context, username string) 
 
 func (s *PostgresStore) CreateUser(ctx context.Context, u *models.User) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO users (id, username, password_hash, display_name, title, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, created_by, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		u.ID, u.Username, u.PasswordHash, u.DisplayName, u.Title, string(u.Role), u.EmploymentType,
+		INSERT INTO users (id, username, password_hash, display_name, title, department, role, employment_type, company_ids, group_ids, permissions, preferences, is_active, created_by, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		u.ID, u.Username, u.PasswordHash, u.DisplayName, u.Title, u.Department, string(u.Role), u.EmploymentType,
 		mustJSON(u.CompanyIDs), mustJSON(u.GroupIDs), mustJSON(u.Permissions), mustJSON(u.Preferences),
 		u.IsActive, u.CreatedBy, u.CreatedAt)
 	return err
@@ -151,9 +151,9 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, u *models.User) error {
 		ver = 1
 	}
 	_, err := s.pool.Exec(ctx, `
-		UPDATE users SET display_name=$2, title=$3, role=$4, employment_type=$5, company_ids=$6, group_ids=$7, permissions=$8, is_active=$9, password_hash=$10, token_version=$11
+		UPDATE users SET display_name=$2, title=$3, department=$4, role=$5, employment_type=$6, company_ids=$7, group_ids=$8, permissions=$9, is_active=$10, password_hash=$11, token_version=$12
 		WHERE id=$1`,
-		u.ID, u.DisplayName, u.Title, string(u.Role), u.EmploymentType,
+		u.ID, u.DisplayName, u.Title, u.Department, string(u.Role), u.EmploymentType,
 		mustJSON(u.CompanyIDs), mustJSON(u.GroupIDs), mustJSON(u.Permissions), u.IsActive, u.PasswordHash, ver)
 	return err
 }
@@ -296,7 +296,7 @@ func (s *PostgresStore) DeletePartnership(ctx context.Context, id string) error 
 }
 
 func (s *PostgresStore) ListGroups(ctx context.Context) ([]models.Group, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, company_id, color, description, default_permissions, created_by, created_at FROM groups ORDER BY created_at ASC`)
+	rows, err := s.pool.Query(ctx, `SELECT id, name, department, company_id, color, description, default_permissions, created_by, created_at FROM groups ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func (s *PostgresStore) ListGroups(ctx context.Context) ([]models.Group, error) 
 	for rows.Next() {
 		var g models.Group
 		var pb []byte
-		if err := rows.Scan(&g.ID, &g.Name, &g.CompanyID, &g.Color, &g.Description, &pb, &g.CreatedBy, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Department, &g.CompanyID, &g.Color, &g.Description, &pb, &g.CreatedBy, &g.CreatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(pb, &g.DefaultPermissions)
@@ -315,14 +315,14 @@ func (s *PostgresStore) ListGroups(ctx context.Context) ([]models.Group, error) 
 }
 
 func (s *PostgresStore) CreateGroup(ctx context.Context, g *models.Group) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO groups (id, name, company_id, color, description, default_permissions, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		g.ID, g.Name, g.CompanyID, g.Color, g.Description, mustJSON(g.DefaultPermissions), g.CreatedBy, g.CreatedAt)
+	_, err := s.pool.Exec(ctx, `INSERT INTO groups (id, name, department, company_id, color, description, default_permissions, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		g.ID, g.Name, g.Department, g.CompanyID, g.Color, g.Description, mustJSON(g.DefaultPermissions), g.CreatedBy, g.CreatedAt)
 	return err
 }
 
 func (s *PostgresStore) UpdateGroup(ctx context.Context, g *models.Group) error {
-	_, err := s.pool.Exec(ctx, `UPDATE groups SET name=$2, company_id=$3, color=$4, description=$5, default_permissions=$6 WHERE id=$1`,
-		g.ID, g.Name, g.CompanyID, g.Color, g.Description, mustJSON(g.DefaultPermissions))
+	_, err := s.pool.Exec(ctx, `UPDATE groups SET name=$2, department=$3, company_id=$4, color=$5, description=$6, default_permissions=$7 WHERE id=$1`,
+		g.ID, g.Name, g.Department, g.CompanyID, g.Color, g.Description, mustJSON(g.DefaultPermissions))
 	return err
 }
 

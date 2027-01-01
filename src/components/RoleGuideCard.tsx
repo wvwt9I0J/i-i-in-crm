@@ -12,25 +12,31 @@ export const ROLE_GUIDE = [
   {
     role: 'Sistem Yöneticisi (Admin)',
     scope: 'Tüm şirketler & ortaklıklar',
-    can: 'Şirket/ortaklık kurar, müdür/muhasebeci/eleman atar, tüm verileri ve güvenlik denetimini görür, kullanıcı gözüyle önizler.',
+    can: 'Şirket/ortaklık kurar, tüm rolleri atar, tüm verileri ve güvenlik denetimini görür, kullanıcı gözüyle önizler.',
     cannot: 'Kısıt yok',
   },
   {
     role: 'Müdür',
     scope: 'Yalnızca bağlı şirketi / ortaklığı',
-    can: 'Kendi şirketinde eleman & muhasebeci ekler, klasman kurar, tablo/görev/anlaşma oluşturur, kendi şirketinin finans & grafiklerini görür.',
+    can: 'Kendi şirketinde müdür yardımcısı, muhasebeci ve eleman ekler; klasman, tablo, görev, anlaşma ve finans/grafikleri tam yönetir.',
     cannot: 'Bağlı olmadığı başka şirketi göremez, şirket/ortaklık silemez, admin/müdür ekleyemez.',
+  },
+  {
+    role: 'Müdür Yardımcısı',
+    scope: 'Bağlı şirketi / birimi',
+    can: 'Klasman gruplarını ve ekip üyelerini düzenler; görev dağıtır, tablo/belge/anlaşma oluşturur ve kendi kayıtlarını yönetir.',
+    cannot: 'Yeni personel hesabı açamaz/silemez, maliyet defterini değiştiremez, başka yöneticinin anlaşmasını silemez (₺ varsayılan gizli).',
   },
   {
     role: 'Muhasebeci',
     scope: 'Bağlı şirketi / ortaklığı',
-    can: 'Maliyet tablosu, ₺ tutarları, gelir/maliyet grafikleri, Excel/Word/Sunum ve dinamik tabloları oluşturur ve yönetir.',
-    cannot: 'Kullanıcı/klasman yönetemez, görev dağıtamaz, yeni iş bağlama anlaşması açamaz.',
+    can: 'Maliyet tablosu, ₺ tutarları, gelir/maliyet grafikleri, Excel/Word/Sunum ve dinamik tabloları yönetir; anlaşmaları tutarıyla görür.',
+    cannot: 'Kullanıcı veya klasman yönetemez, görev dağıtamaz, yeni iş bağlama anlaşması açamaz.',
   },
   {
-    role: 'Eleman (Satış / Saha / Birim)',
-    scope: 'Atandığı şirket & klasman',
-    can: 'Sadece yetkili tablolarda Gör veya Satır Değiştir yapar; kendisine/klasmanına atanan görevlerin durumunu günceller.',
+    role: 'Eleman (Satış / Yazılım / Grafik / Muhasebe...)',
+    scope: 'Atandığı şirket & departman klasmanı',
+    can: 'Görev alanına göre sadece yetkili tablolarda Gör veya Satır Değiştir yapar; atanan görev durumunu günceller.',
     cannot: 'Tablo/görev/belge OLUŞTURAMAZ; maliyet, şirket kazancı (₺) ve fiyat/gelir grafiklerini ASLA göremez.',
   },
 ]
@@ -56,7 +62,7 @@ const MODULE_MATRIX: {
 
 export function RoleGuideStrip() {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 pb-5 border-b border-[var(--line)] text-xs">
+    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 pb-5 border-b border-[var(--line)] text-xs">
       {ROLE_GUIDE.map((r) => (
         <div key={r.role} className="space-y-1.5 border-l-2 border-[var(--line-strong)] pl-3">
           <div className="font-semibold text-[var(--text)]">{r.role}</div>

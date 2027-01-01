@@ -2,20 +2,40 @@ import React, { useEffect, useState } from 'react'
 import { Building2, Eye, EyeOff, Layers, Plus, ShieldAlert, Trash2, Users } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
-import { enforceClientRoleCeiling, PERM_PRESETS, roleLabel, summarizeAccess } from '../lib/permissions'
+import {
+  DEPARTMENTS,
+  departmentLabel,
+  enforceClientRoleCeiling,
+  findDepartment,
+  findJobTitle,
+  getJobTitlesForRole,
+  roleLabel,
+  summarizeAccess,
+} from '../lib/permissions'
 import { PermissionMatrixEditor, RoleGuideStrip } from '../components/RoleGuideCard'
 import { AdminCompaniesTab, AdminGroupsTab } from '../components/AdminCompanyGroups'
 import type { AuditLog, Role, User } from '../types/crm'
 
+function defaultJobForRole(role: Role) {
+  const list = getJobTitlesForRole(role)
+  return list[0]
+}
+
 export function AdminPage() {
   const { user, companies, groups, users, refreshWorkspace, startPreviewAs } = useAuth()
   const isAdmin = user?.role === 'admin'
-  const [subTab, setSubTab] = useState<'users' | 'groups' | 'companies' | 'audit'>('users')
+  const canManageUsers = isAdmin || Boolean(user?.permissions.canManageUsers)
+  const canManageGroups = isAdmin || Boolean(user?.permissions.canManageGroups)
+
+  const [subTab, setSubTab] = useState<'users' | 'groups' | 'companies' | 'audit'>(canManageUsers ? 'users' : 'groups')
   const [showRoleGuide, setShowRoleGuide] = useState(true)
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([])
+  const [roleFilter, setRoleFilter] = useState<string>('all')
+  const [deptFilter, setDeptFilter] = useState<string>('all')
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
 
+  const initialJob = defaultJobForRole('employee')
   const [editUserId, setEditUserId] = useState<string | null>(null)
   const [changePassMode, setChangePassMode] = useState(false)
   const [showUserPass, setShowUserPass] = useState(false)
@@ -24,13 +44,19 @@ export function AdminPage() {
     password: '',
     confirmPassword: '',
     displayName: '',
-    title: '',
     role: 'employee' as Role,
+    title: initialJob.title,
+    department: initialJob.department,
     employmentType: 'company' as 'company' | 'shared',
     companyIds: [] as string[],
     groupIds: [] as string[],
-    permissions: PERM_PRESETS.employee_view.perms,
+    autoAssignGroup: true,
+    permissions: enforceClientRoleCeiling('employee', initialJob.perms),
   })
+
+  useEffect(() => {
+    if (!canManageUsers && subTab === 'users') setSubTab('groups')
+  }, [canManageUsers, subTab])
 
   useEffect(() => {
     if (!editUserId && userForm.companyIds.length === 0 && companies.length > 0) {
@@ -45,14 +71,17 @@ export function AdminPage() {
   }, [subTab, isAdmin])
 
   const resetUserForm = () => {
+    const job = defaultJobForRole('employee')
     setEditUserId(null)
     setChangePassMode(false)
     setShowUserPass(false)
     setUserForm({
-      username: '', password: '', confirmPassword: '', displayName: '', title: '',
-      role: 'employee', employmentType: 'company',
+      username: '', password: '', confirmPassword: '', displayName: '',
+      role: 'employee', title: job.title, department: job.department,
+      employmentType: 'company',
       companyIds: companies[0] ? [companies[0].id] : [], groupIds: [],
-      permissions: PERM_PRESETS.employee_view.perms,
+      autoAssignGroup: true,
+      permissions: enforceClientRoleCeiling('employee', job.perms),
     })
   }
 
@@ -63,6 +92,31 @@ export function AdminPage() {
   const pickCompany = (cid: string) => {
     if (userForm.employmentType === 'company') setUserForm({ ...userForm, companyIds: [cid] })
     else setUserForm({ ...userForm, companyIds: toggleArr(userForm.companyIds, cid) })
+  }
+
+  const handleRoleChange = (nextRole: Role) => {
+    const job = defaultJobForRole(nextRole)
+    setUserForm({
+      ...userForm,
+      role: nextRole,
+      title: job.title,
+      department: job.department,
+      permissions: enforceClientRoleCeiling(nextRole, job.perms),
+    })
+  }
+
+  const handleTitleChange = (nextTitle: string) => {
+    const job = findJobTitle(userForm.role, nextTitle)
+    if (job) {
+      setUserForm({
+        ...userForm,
+        title: job.title,
+        department: job.department,
+        permissions: enforceClientRoleCeiling(userForm.role, job.perms),
+      })
+    } else {
+      setUserForm({ ...userForm, title: nextTitle })
+    }
   }
 
   const saveUser = async (e: React.FormEvent) => {
@@ -82,24 +136,37 @@ export function AdminPage() {
         await apiFetch(`/api/users/${editUserId}`, {
           method: 'PUT',
           body: JSON.stringify({
-            displayName: userForm.displayName, title: userForm.title, role: userForm.role,
-            employmentType: userForm.employmentType, companyIds: userForm.companyIds,
-            groupIds: userForm.groupIds, permissions: cleanPerms,
+            displayName: userForm.displayName,
+            title: userForm.title,
+            department: userForm.department,
+            role: userForm.role,
+            employmentType: userForm.employmentType,
+            companyIds: userForm.companyIds,
+            groupIds: userForm.groupIds,
+            autoAssignGroup: userForm.autoAssignGroup,
+            permissions: cleanPerms,
             newPassword: changePassMode ? userForm.password : undefined,
           }),
         })
-        flash(changePassMode ? `${userForm.username} şifresi güncellendi.` : `${userForm.username} yetkileri ve şirket bağlantısı güncellendi.`)
+        flash(changePassMode ? `${userForm.username} şifresi güncellendi.` : `${userForm.username} görevi, yetkileri ve klasmanı güncellendi.`)
       } else {
         await apiFetch('/api/users', {
           method: 'POST',
           body: JSON.stringify({
-            username: userForm.username.trim(), password: userForm.password,
-            displayName: userForm.displayName, title: userForm.title, role: userForm.role,
-            employmentType: userForm.employmentType, companyIds: userForm.companyIds,
-            groupIds: userForm.groupIds, permissions: cleanPerms,
+            username: userForm.username.trim(),
+            password: userForm.password,
+            displayName: userForm.displayName,
+            title: userForm.title,
+            department: userForm.department,
+            role: userForm.role,
+            employmentType: userForm.employmentType,
+            companyIds: userForm.companyIds,
+            groupIds: userForm.groupIds,
+            autoAssignGroup: userForm.autoAssignGroup,
+            permissions: cleanPerms,
           }),
         })
-        flash(`${userForm.username.trim()} oluşturuldu ve yetkileri uygulandı.`)
+        flash(`${userForm.username.trim()} (${userForm.title}) oluşturuldu ve grubuna bağlandı.`)
       }
       resetUserForm()
       await refreshWorkspace()
@@ -107,28 +174,52 @@ export function AdminPage() {
   }
 
   const startEditUser = (u: User) => {
+    const matched = findJobTitle(u.role, u.title) || defaultJobForRole(u.role)
     setEditUserId(u.id)
     setChangePassMode(false)
     setShowUserPass(false)
     setErr('')
     setUserForm({
-      username: u.username, password: '', confirmPassword: '',
-      displayName: u.displayName, title: u.title, role: u.role,
-      employmentType: u.employmentType, companyIds: u.companyIds || [],
-      groupIds: u.groupIds || [], permissions: enforceClientRoleCeiling(u.role, u.permissions),
+      username: u.username,
+      password: '',
+      confirmPassword: '',
+      displayName: u.displayName,
+      role: u.role,
+      title: u.title || matched.title,
+      department: u.department || matched.department,
+      employmentType: u.employmentType,
+      companyIds: u.companyIds || [],
+      groupIds: u.groupIds || [],
+      autoAssignGroup: false,
+      permissions: enforceClientRoleCeiling(u.role, u.permissions),
     })
   }
+
+  const roleTitles = getJobTitlesForRole(userForm.role)
+  const hasCurrentTitleInList = roleTitles.some((j) => j.title === userForm.title)
+  const activeJobDef = findJobTitle(userForm.role, userForm.title)
+  const activeDeptDef = findDepartment(userForm.department)
+
+  const filteredUsers = users.filter((u) => {
+    if (roleFilter !== 'all' && u.role !== roleFilter) return false
+    if (deptFilter !== 'all' && (u.department || '') !== deptFilter) return false
+    return true
+  })
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
         <div className="flex flex-wrap items-center gap-1">
-          <button onClick={() => setSubTab('users')} className="px-3.5 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 cursor-pointer" style={{ background: subTab === 'users' ? 'var(--accent-soft)' : 'transparent', color: subTab === 'users' ? 'var(--accent)' : 'var(--text-muted)' }}>
-            <Users size={14} /> Kullanıcılar & Yetkiler ({users.length})
-          </button>
-          <button onClick={() => setSubTab('groups')} className="px-3.5 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 cursor-pointer" style={{ background: subTab === 'groups' ? 'var(--accent-soft)' : 'transparent', color: subTab === 'groups' ? 'var(--accent)' : 'var(--text-muted)' }}>
-            <Layers size={14} /> Eleman Grupları / Klasman ({groups.length})
-          </button>
+          {canManageUsers && (
+            <button onClick={() => setSubTab('users')} className="px-3.5 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 cursor-pointer" style={{ background: subTab === 'users' ? 'var(--accent-soft)' : 'transparent', color: subTab === 'users' ? 'var(--accent)' : 'var(--text-muted)' }}>
+              <Users size={14} /> Kullanıcılar & Yetkiler ({users.length})
+            </button>
+          )}
+          {canManageGroups && (
+            <button onClick={() => setSubTab('groups')} className="px-3.5 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 cursor-pointer" style={{ background: subTab === 'groups' ? 'var(--accent-soft)' : 'transparent', color: subTab === 'groups' ? 'var(--accent)' : 'var(--text-muted)' }}>
+              <Layers size={14} /> Eleman Grupları / Klasman ({groups.length})
+            </button>
+          )}
           {isAdmin && (
             <button onClick={() => setSubTab('companies')} className="px-3.5 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 cursor-pointer" style={{ background: subTab === 'companies' ? 'var(--accent-soft)' : 'transparent', color: subTab === 'companies' ? 'var(--accent)' : 'var(--text-muted)' }}>
               <Building2 size={14} /> Şirketler & Ortaklık ({companies.length})
@@ -150,10 +241,10 @@ export function AdminPage() {
       {err && <div className="text-xs px-3 py-2 rounded" style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}>{err}</div>}
 
       {subTab === 'companies' && isAdmin && <AdminCompaniesTab onFlash={flash} onFail={fail} />}
-      {subTab === 'groups' && <AdminGroupsTab onFlash={flash} onFail={fail} />}
+      {subTab === 'groups' && canManageGroups && <AdminGroupsTab onFlash={flash} onFail={fail} />}
 
-      {subTab === 'users' && (
-        <div className="grid grid-cols-1 xl:grid-cols-[460px_1fr] gap-8">
+      {subTab === 'users' && canManageUsers && (
+        <div className="grid grid-cols-1 xl:grid-cols-[470px_1fr] gap-8">
           <form onSubmit={saveUser} autoComplete="off" className="space-y-3.5 pb-6 xl:border-r xl:border-[var(--line)] xl:pr-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">{editUserId ? `Düzenle: ${userForm.username}` : 'Yeni Personel / Rol Oluştur'}</h2>
@@ -161,9 +252,13 @@ export function AdminPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="col-span-2">
+              <div>
                 <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Kullanıcı Adı *</label>
                 <input required disabled={Boolean(editUserId)} autoComplete="off" name="crm_new_username" className="crm-input font-mono-num" placeholder="Örn: ahmet_satis" value={userForm.username} onChange={(e) => setUserForm({ ...userForm, username: e.target.value.replace(/\s+/g, '') })} />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Ad Soyad *</label>
+                <input required className="crm-input" placeholder="Örn: Ahmet Yılmaz" value={userForm.displayName} onChange={(e) => setUserForm({ ...userForm, displayName: e.target.value })} />
               </div>
               {editUserId && (
                 <label className="col-span-2 flex items-center gap-2 text-xs font-medium cursor-pointer py-1">
@@ -186,47 +281,65 @@ export function AdminPage() {
                   </div>
                 </>
               )}
-              <div>
-                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Ad Soyad *</label>
-                <input required className="crm-input" value={userForm.displayName} onChange={(e) => setUserForm({ ...userForm, displayName: e.target.value })} />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Ünvan / Görev</label>
-                <input className="crm-input" placeholder="Örn: Satış Temsilcisi" value={userForm.title} onChange={(e) => setUserForm({ ...userForm, title: e.target.value })} />
-              </div>
             </div>
 
             <div className="pt-3 border-t border-[var(--line)] space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">1. Rol *</label>
-                  <select className="crm-input" value={userForm.role} onChange={(e) => {
-                    const r = e.target.value as Role
-                    const preset = r === 'manager' || r === 'admin' ? PERM_PRESETS.manager.perms : r === 'accountant' ? PERM_PRESETS.accountant.perms : PERM_PRESETS.employee_view.perms
-                    setUserForm({ ...userForm, role: r, permissions: enforceClientRoleCeiling(r, preset) })
-                  }}>
+                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">1. Rol (Yetki Seviyesi) *</label>
+                  <select className="crm-input" value={userForm.role} onChange={(e) => handleRoleChange(e.target.value as Role)}>
                     <option value="employee">Eleman (Tablo/Görev açamaz, ₺ gizli)</option>
                     <option value="accountant">Muhasebeci (Maliyet + Excel + Rapor)</option>
+                    <option value="assistant_manager">Müdür Yardımcısı (Ekip/Görev/Tablo)</option>
                     {isAdmin && <option value="manager">Müdür (Şirket Tam Yönetim)</option>}
                     {isAdmin && <option value="admin">Sistem Yöneticisi (Tüm Şirketler)</option>}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">2. Şirket Bağlantı Tipi *</label>
-                  <select className="crm-input" disabled={userForm.role === 'admin'} value={userForm.employmentType} onChange={(e) => {
-                    const nt = e.target.value as 'company' | 'shared'
-                    setUserForm({ ...userForm, employmentType: nt, companyIds: nt === 'company' ? userForm.companyIds.slice(0, 1) : userForm.companyIds })
-                  }}>
-                    <option value="company">Tek İşletme Çalışanı (İzole)</option>
-                    <option value="shared">Ortak Çalışan (Çoklu Şirket)</option>
+                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">2. Ünvan / Görev (Standart Seçim) *</label>
+                  <select className="crm-input" value={userForm.title} onChange={(e) => handleTitleChange(e.target.value)}>
+                    {!hasCurrentTitleInList && userForm.title && (
+                      <option value={userForm.title}>{userForm.title} (Mevcut)</option>
+                    )}
+                    {roleTitles.map((j) => (
+                      <option key={j.title} value={j.title}>
+                        {j.title} ({departmentLabel(j.department)})
+                      </option>
+                    ))}
                   </select>
                 </div>
+              </div>
+
+              {activeJobDef && (
+                <div className="text-[11px] px-2.5 py-2 rounded bg-[var(--surface-2)] border border-[var(--line)] flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text)]">{activeJobDef.title}</span>
+                    {activeDeptDef && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)]">
+                        <span className="w-2 h-2 rounded-full" style={{ background: activeDeptDef.color }} />
+                        Birim: {activeDeptDef.label}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[var(--text-muted)]">{activeJobDef.desc}</div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">3. Şirket Bağlantı Tipi *</label>
+                <select className="crm-input" disabled={userForm.role === 'admin'} value={userForm.employmentType} onChange={(e) => {
+                  const nt = e.target.value as 'company' | 'shared'
+                  setUserForm({ ...userForm, employmentType: nt, companyIds: nt === 'company' ? userForm.companyIds.slice(0, 1) : userForm.companyIds })
+                }}>
+                  <option value="company">Tek İşletme Çalışanı (Sadece Seçili Şirket — İzole)</option>
+                  <option value="shared">Ortak Çalışan (Seçili Şirketler + Ortaklık)</option>
+                </select>
               </div>
 
               {userForm.role !== 'admin' && companies.length > 0 && (
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1.5">
-                    3. Hangi Şirkete Bağlanacak? * <span className="font-normal text-[var(--text-subtle)]">({userForm.employmentType === 'company' ? '1 şirket seçin' : 'çoklu seçim'})</span>
+                    4. Hangi Şirkete Bağlanacak? * <span className="font-normal text-[var(--text-subtle)]">({userForm.employmentType === 'company' ? '1 şirket seçin' : 'çoklu seçim'})</span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {companies.map((c) => {
@@ -242,19 +355,40 @@ export function AdminPage() {
                 </div>
               )}
 
-              {groups.length > 0 && (
-                <div>
-                  <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1.5">4. Eleman Grubu / Klasman</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {groups.map((g) => {
-                      const active = userForm.groupIds.includes(g.id)
-                      return (
-                        <button type="button" key={g.id} onClick={() => setUserForm({ ...userForm, groupIds: toggleArr(userForm.groupIds, g.id) })} className="text-xs px-2.5 py-1 rounded border cursor-pointer flex items-center gap-1.5" style={{ borderColor: active ? g.color : 'var(--line)', background: active ? 'var(--accent-soft)' : 'transparent' }}>
-                          <span className="w-2 h-2 rounded-full" style={{ background: g.color }} />{g.name}
-                        </button>
-                      )
-                    })}
-                  </div>
+              {userForm.role !== 'admin' && (
+                <div className="space-y-2">
+                  <label className="flex items-start gap-2 text-xs cursor-pointer p-2 rounded border border-[var(--line)] bg-[var(--surface-2)]">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={userForm.autoAssignGroup}
+                      onChange={(e) => setUserForm({ ...userForm, autoAssignGroup: e.target.checked })}
+                    />
+                    <span>
+                      <strong>Görevine göre grubuna otomatik ata</strong>
+                      {activeDeptDef && (
+                        <span className="block text-[11px] text-[var(--text-subtle)]">
+                          Kaydedilince <strong>{activeDeptDef.defaultGroupName}</strong> klasmanına eklenir (yoksa otomatik oluşturulur).
+                        </span>
+                      )}
+                    </span>
+                  </label>
+
+                  {groups.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1.5">Ek Klasman / Eleman Grubu Seçimi</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {groups.map((g) => {
+                          const active = userForm.groupIds.includes(g.id)
+                          return (
+                            <button type="button" key={g.id} onClick={() => setUserForm({ ...userForm, groupIds: toggleArr(userForm.groupIds, g.id) })} className="text-xs px-2.5 py-1 rounded border cursor-pointer flex items-center gap-1.5" style={{ borderColor: active ? g.color : 'var(--line)', background: active ? 'var(--accent-soft)' : 'transparent' }}>
+                              <span className="w-2 h-2 rounded-full" style={{ background: g.color }} />{g.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -268,7 +402,10 @@ export function AdminPage() {
               permissions={userForm.permissions}
               companies={companies}
               groups={groups}
-              onSelectPreset={(r, perms) => setUserForm({ ...userForm, role: r, permissions: perms })}
+              onSelectPreset={(r, perms) => {
+                const job = defaultJobForRole(r)
+                setUserForm({ ...userForm, role: r, title: job.title, department: job.department, permissions: enforceClientRoleCeiling(r, perms) })
+              }}
               onChangePermissions={(permissions) => setUserForm({ ...userForm, permissions })}
             />
 
@@ -277,29 +414,56 @@ export function AdminPage() {
             </button>
           </form>
 
-          <div className="overflow-x-auto">
+          <div className="space-y-3 overflow-x-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--line)]">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select className="crm-input !w-auto !py-1 text-xs" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+                  <option value="all">Tüm Roller ({users.length})</option>
+                  <option value="admin">Sistem Yöneticisi</option>
+                  <option value="manager">Müdür</option>
+                  <option value="assistant_manager">Müdür Yardımcısı</option>
+                  <option value="accountant">Muhasebeci</option>
+                  <option value="employee">Eleman</option>
+                </select>
+                <select className="crm-input !w-auto !py-1 text-xs" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+                  <option value="all">Tüm Departmanlar</option>
+                  {DEPARTMENTS.map((d) => <option key={d.code} value={d.code}>{d.label}</option>)}
+                </select>
+              </div>
+              <span className="text-[11px] font-mono-num text-[var(--text-subtle)]">{filteredUsers.length} kayıt</span>
+            </div>
+
             <table className="crm-table">
               <thead>
                 <tr>
-                  <th>Kullanıcı</th>
+                  <th>Kullanıcı & Görev</th>
                   <th>Rol & Şirket Sınırı</th>
                   <th>Gördüğü / Kapalı Alanlar</th>
                   <th className="text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody>
-                {users.map((u) => {
+                {filteredUsers.map((u) => {
                   const sum = summarizeAccess(u.role, u.employmentType, u.companyIds || [], u.groupIds || [], u.permissions, companies, groups)
+                  const dept = findDepartment(u.department)
                   return (
                     <tr key={u.id}>
                       <td className="align-top">
-                        <div className="font-medium text-sm flex items-center gap-1.5">
+                        <div className="font-medium text-sm flex flex-wrap items-center gap-1.5">
                           <span>{u.displayName}</span>
                           {u.lockedUntil && new Date(u.lockedUntil).getTime() > Date.now() && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}>Kilitli</span>
                           )}
                         </div>
-                        <div className="text-xs font-mono-num text-[var(--text-subtle)]"><strong>{u.username}</strong> {u.title && `· ${u.title}`}</div>
+                        <div className="text-xs font-mono-num text-[var(--text-subtle)]">
+                          <strong>{u.username}</strong> {u.title && `· ${u.title}`}
+                        </div>
+                        {dept && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-muted)]">
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ background: dept.color }} />
+                            {dept.label}
+                          </div>
+                        )}
                       </td>
                       <td className="text-xs align-top">
                         <div className="font-semibold">{roleLabel(u.role)}</div>
@@ -311,8 +475,14 @@ export function AdminPage() {
                           {sum.canDo.slice(0, 4).map((x) => <span key={x} className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-muted)]">{x}</span>)}
                           {sum.canDo.length > 4 && <span className="text-[var(--text-subtle)]">+{sum.canDo.length - 4}</span>}
                         </div>
-                        {u.role !== 'admin' && !u.permissions.canViewFinancials && (
-                          <div className="text-[10px] mt-1" style={{ color: 'var(--danger)' }}>₺ Tutar & Gelir Grafiği Gizli · Tablo Açma Kapalı</div>
+                        {u.role !== 'admin' && (!u.permissions.canViewFinancials || !u.permissions.canCreateTables) && (
+                          <div className="text-[10px] mt-1" style={{ color: 'var(--danger)' }}>
+                            {[
+                              !u.permissions.canViewFinancials ? '₺ Tutar & Grafik Gizli' : '',
+                              !u.permissions.canCreateTables ? 'Tablo Açma Kapalı' : '',
+                              !u.permissions.canManageUsers && u.role === 'assistant_manager' ? 'Personel/Maliyet Kilitli' : '',
+                            ].filter(Boolean).join(' · ')}
+                          </div>
                         )}
                       </td>
                       <td className="text-right align-top whitespace-nowrap">
@@ -322,7 +492,7 @@ export function AdminPage() {
                               <Eye size={12} /> Gözüyle Gör
                             </button>
                           )}
-                          {u.id !== user?.id && (isAdmin || u.role !== 'admin') && (
+                          {u.id !== user?.id && (isAdmin || (u.role !== 'admin' && u.role !== 'manager')) && (
                             <>
                               {u.lockedUntil && new Date(u.lockedUntil).getTime() > Date.now() && (
                                 <button onClick={async () => { await apiFetch(`/api/users/${u.id}/unlock`, { method: 'POST' }); await refreshWorkspace(); flash('Kilit açıldı.') }} className="crm-btn crm-btn-ghost !py-1 !px-2 text-[11px]" style={{ color: 'var(--ok)' }}>Kilidi Aç</button>
@@ -349,10 +519,10 @@ export function AdminPage() {
             <tbody>
               {auditLogs.map((l) => (
                 <tr key={l.id}>
-                  <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">{new Date(l.createdAt).toLocaleString('tr-TR')}</td>
-                  <td className="font-mono-num text-xs">{l.actorUsername}</td>
-                  <td className="text-xs font-medium">{l.action}</td>
-                  <td className="text-xs text-[var(--text-muted)]">{l.resource}</td>
+                  <td className="font-mono-num text-xs text-[var(--text-subtle)]">{new Date(l.createdAt).toLocaleString('tr-TR')}</td>
+                  <td className="text-xs font-mono-num">{l.actorUsername}</td>
+                  <td className="text-xs">{l.action}</td>
+                  <td className="text-xs">{l.resource}</td>
                   <td className="font-mono-num text-xs text-[var(--text-subtle)]">{l.ip}</td>
                   <td className="text-xs text-[var(--text-muted)]">{l.detail}</td>
                 </tr>

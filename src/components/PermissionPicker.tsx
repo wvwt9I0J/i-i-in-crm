@@ -100,6 +100,7 @@ export function PermissionPicker({ value, onChange }: Props) {
           <div className="space-y-1.5">
             {[
               { k: 'manager', label: 'Müdürler' },
+              { k: 'assistant_manager', label: 'Müdür Yardımcıları' },
               { k: 'accountant', label: 'Muhasebeciler' },
               { k: 'employee', label: 'Elemanlar' },
             ].map((r) => (

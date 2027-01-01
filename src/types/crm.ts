@@ -1,4 +1,4 @@
-export type Role = 'admin' | 'manager' | 'accountant' | 'employee'
+export type Role = 'admin' | 'manager' | 'assistant_manager' | 'accountant' | 'employee'
 export type AccessLevel = 'none' | 'view' | 'edit' | 'manage'
 
 export interface Permissions {
@@ -50,6 +50,7 @@ export interface User {
   username: string
   displayName: string
   title: string
+  department?: string
   role: Role
   employmentType: 'company' | 'shared'
   companyIds: string[]
@@ -93,6 +94,7 @@ export interface Partnership {
 export interface Group {
   id: string
   name: string
+  department?: string
   companyId: string
   color: string
   description: string

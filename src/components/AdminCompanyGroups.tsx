@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Building2, Link2, Plus, Trash2 } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
-import { roleLabel } from '../lib/permissions'
+import { DEPARTMENTS, departmentLabel, roleLabel } from '../lib/permissions'
 import type { Group, User } from '../types/crm'
 
 interface Props {
@@ -107,53 +107,115 @@ export function AdminCompaniesTab({ onFlash, onFail }: Props) {
 
 export function AdminGroupsTab({ onFlash, onFail }: Props) {
   const { companies, groups, users, refreshWorkspace } = useAuth()
-  const [grpForm, setGrpForm] = useState({ name: '', companyId: '', color: '#0f766e', description: '' })
+  const [grpForm, setGrpForm] = useState({ name: '', department: '', companyId: '', color: '#0f766e', description: '' })
   const compMap = Object.fromEntries(companies.map((c) => [c.id, c.name]))
 
   const createGroup = async (e: React.FormEvent) => {
     e.preventDefault()
     try {
       await apiFetch('/api/groups', { method: 'POST', body: JSON.stringify(grpForm) })
-      setGrpForm({ name: '', companyId: '', color: '#0f766e', description: '' })
+      setGrpForm({ name: '', department: '', companyId: '', color: '#0f766e', description: '' })
       await refreshWorkspace()
       onFlash('Eleman grubu (klasman) oluşturuldu.')
     } catch (e) { onFail(e) }
   }
 
+  const quickCreateDeptGroup = async (deptCode: string) => {
+    const dep = DEPARTMENTS.find((d) => d.code === deptCode)
+    if (!dep) return
+    try {
+      await apiFetch('/api/groups', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: dep.defaultGroupName,
+          department: dep.code,
+          companyId: grpForm.companyId,
+          color: dep.color,
+          description: `${dep.label} birimi standart klasman grubu`,
+        }),
+      })
+      await refreshWorkspace()
+      onFlash(`${dep.defaultGroupName} oluşturuldu.`)
+    } catch (e) { onFail(e) }
+  }
+
   const toggleUserInGroup = async (target: User, group: Group) => {
     const has = (target.groupIds || []).includes(group.id)
-    const nextGroups = has ? target.groupIds.filter((id) => id !== group.id) : [...(target.groupIds || []), group.id]
     try {
-      await apiFetch(`/api/users/${target.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          displayName: target.displayName, title: target.title, role: target.role,
-          employmentType: target.employmentType, companyIds: target.companyIds,
-          groupIds: nextGroups, permissions: target.permissions,
-        }),
+      await apiFetch(`/api/groups/${group.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ userId: target.id, member: !has }),
       })
       await refreshWorkspace()
       onFlash(has ? `${target.displayName}, "${group.name}" grubundan çıkarıldı.` : `${target.displayName}, "${group.name}" grubuna eklendi.`)
     } catch (e) { onFail(e) }
   }
 
+  const existingKeys = new Set(groups.map((g) => `${g.companyId || ''}:${g.department || g.name.toLowerCase()}`))
+  const missingQuickDepts = DEPARTMENTS.filter((d) => d.code !== 'yonetim' && !existingKeys.has(`${grpForm.companyId}:${d.code}`) && !existingKeys.has(`${grpForm.companyId}:${d.defaultGroupName.toLowerCase()}`))
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-8">
-      <form onSubmit={createGroup} className="space-y-3">
-        <h2 className="text-sm font-semibold">Yeni Eleman Grubu (Klasman)</h2>
-        <p className="text-xs text-[var(--text-subtle)]">Örn: 03 Ajans Satış Grubu, Saha Ekibi, Grafik Ekibi. Tablo ve görevlerde bu gruba topluca yetki verebilirsiniz.</p>
-        <input required className="crm-input" placeholder="Grup / Klasman Adı *" value={grpForm.name} onChange={(e) => setGrpForm({ ...grpForm, name: e.target.value })} />
-        <select className="crm-input" value={grpForm.companyId} onChange={(e) => setGrpForm({ ...grpForm, companyId: e.target.value })}>
-          <option value="">Ortak Grup (Tüm Ortaklık)</option>
-          {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-[var(--text-muted)]">Grup Rengi:</span>
-          <input type="color" value={grpForm.color} onChange={(e) => setGrpForm({ ...grpForm, color: e.target.value })} className="h-7 w-10 bg-transparent border-0 cursor-pointer" />
-        </div>
-        <input className="crm-input" placeholder="Kısa görev açıklaması" value={grpForm.description} onChange={(e) => setGrpForm({ ...grpForm, description: e.target.value })} />
-        <button type="submit" className="crm-btn crm-btn-primary text-xs"><Plus size={14} /> Grubu Oluştur</button>
-      </form>
+    <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-8">
+      <div className="space-y-4">
+        <form onSubmit={createGroup} className="space-y-3">
+          <h2 className="text-sm font-semibold">Yeni Eleman Grubu (Klasman)</h2>
+          <p className="text-xs text-[var(--text-subtle)]">Standart departman seçerek SQL ve yetki gruplarını temiz tutabilirsiniz. Yeni personel eklerken görevine göre otomatik bu gruplara atanır.</p>
+          <div>
+            <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Bağlı Şirket</label>
+            <select className="crm-input" value={grpForm.companyId} onChange={(e) => setGrpForm({ ...grpForm, companyId: e.target.value })}>
+              <option value="">Ortak Grup (Tüm Ortaklık)</option>
+              {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Standart Departman (Önerilen)</label>
+            <select
+              className="crm-input"
+              value={grpForm.department}
+              onChange={(e) => {
+                const dep = DEPARTMENTS.find((d) => d.code === e.target.value)
+                setGrpForm({
+                  ...grpForm,
+                  department: e.target.value,
+                  name: dep ? dep.defaultGroupName : grpForm.name,
+                  color: dep ? dep.color : grpForm.color,
+                  description: dep ? `${dep.label} birimi standart klasman grubu` : grpForm.description,
+                })
+              }}
+            >
+              <option value="">Özel Grup (Departman Bağımsız)</option>
+              {DEPARTMENTS.map((d) => (
+                <option key={d.code} value={d.code}>{d.label} ({d.defaultGroupName})</option>
+              ))}
+            </select>
+          </div>
+          <input required className="crm-input" placeholder="Grup / Klasman Adı *" value={grpForm.name} onChange={(e) => setGrpForm({ ...grpForm, name: e.target.value })} />
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-[var(--text-muted)]">Grup Rengi:</span>
+            <input type="color" value={grpForm.color} onChange={(e) => setGrpForm({ ...grpForm, color: e.target.value })} className="h-7 w-10 bg-transparent border-0 cursor-pointer" />
+          </div>
+          <input className="crm-input" placeholder="Kısa görev açıklaması" value={grpForm.description} onChange={(e) => setGrpForm({ ...grpForm, description: e.target.value })} />
+          <button type="submit" className="crm-btn crm-btn-primary text-xs"><Plus size={14} /> Grubu Oluştur</button>
+        </form>
+
+        {missingQuickDepts.length > 0 && (
+          <div className="pt-4 border-t border-[var(--line)] space-y-2">
+            <div className="text-[11px] font-medium text-[var(--text-muted)]">Tek Tıkla Standart Birim Grubu Ekle ({compMap[grpForm.companyId] || 'Ortak'}):</div>
+            <div className="flex flex-wrap gap-1.5">
+              {missingQuickDepts.map((d) => (
+                <button
+                  key={d.code}
+                  type="button"
+                  onClick={() => quickCreateDeptGroup(d.code)}
+                  className="text-[11px] px-2.5 py-1 rounded border border-[var(--line)] hover:border-[var(--accent)] cursor-pointer flex items-center gap-1.5"
+                >
+                  <span className="w-2 h-2 rounded-full" style={{ background: d.color }} />+ {d.defaultGroupName}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
         {groups.map((g) => {
@@ -165,7 +227,15 @@ export function AdminGroupsTab({ onFlash, onFail }: Props) {
                 <div className="flex items-center gap-2.5">
                   <span className="w-3 h-3 rounded-full shrink-0" style={{ background: g.color }} />
                   <div>
-                    <div className="font-medium text-sm">{g.name} <span className="text-xs font-mono-num text-[var(--text-subtle)]">({members.length} üye)</span></div>
+                    <div className="font-medium text-sm flex flex-wrap items-center gap-1.5">
+                      <span>{g.name}</span>
+                      <span className="text-xs font-mono-num text-[var(--text-subtle)]">({members.length} üye)</span>
+                      {g.department && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-muted)] font-mono-num">
+                          {departmentLabel(g.department) || g.department}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-[var(--text-subtle)]">{compMap[g.companyId] || 'Ortak Grup'} {g.description && `· ${g.description}`}</div>
                   </div>
                 </div>
@@ -181,7 +251,7 @@ export function AdminGroupsTab({ onFlash, onFail }: Props) {
                       const inGroup = (u.groupIds || []).includes(g.id)
                       return (
                         <button key={u.id} type="button" onClick={() => toggleUserInGroup(u, g)} className="text-xs px-2.5 py-1 rounded border cursor-pointer" style={{ borderColor: inGroup ? g.color : 'var(--line)', background: inGroup ? 'var(--accent-soft)' : 'transparent', color: inGroup ? 'var(--text)' : 'var(--text-muted)' }}>
-                          {inGroup ? '✓ ' : '+ '}{u.displayName} ({roleLabel(u.role)})
+                          {inGroup ? '✓ ' : '+ '}{u.displayName} ({u.title || roleLabel(u.role)})
                         </button>
                       )
                     })}
@@ -191,7 +261,7 @@ export function AdminGroupsTab({ onFlash, onFail }: Props) {
             </div>
           )
         })}
-        {groups.length === 0 && <div className="py-8 text-xs text-[var(--text-subtle)]">Henüz eleman grubu oluşturulmadı. Soldan yeni grup açıp elemanları tek tıkla ekleyebilirsiniz.</div>}
+        {groups.length === 0 && <div className="py-8 text-xs text-[var(--text-subtle)]">Henüz eleman grubu oluşturulmadı. Soldan standart birim gruplarını tek tıkla ekleyebilirsiniz.</div>}
       </div>
     </div>
   )

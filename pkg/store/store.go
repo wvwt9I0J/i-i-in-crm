@@ -132,7 +132,8 @@ func BuildAdminUser(cfg *config.Config) (*models.User, error) {
 		Username:       username,
 		PasswordHash:   hash,
 		DisplayName:    cfg.AdminDisplayName,
-		Title:          "Sistem Yöneticisi",
+		Title:          "Sistem Yöneticisi (Kurucu)",
+		Department:     "yonetim",
 		Role:           models.RoleAdmin,
 		EmploymentType: "shared",
 		CompanyIDs:     []string{},
@@ -249,6 +250,8 @@ func EvaluateAccess(user *models.User, resourceCompanyID, createdBy string, acl 
 		switch user.Role {
 		case models.RoleManager:
 			level = maxLevel(level, "manage")
+		case models.RoleAssistantManager:
+			level = maxLevel(level, "edit")
 		case models.RoleAccountant:
 			level = maxLevel(level, "view")
 		default:

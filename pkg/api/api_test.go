@@ -531,3 +531,106 @@ func TestFLSFinancialMaskingCompanyIsolationAndPreview(t *testing.T) {
 		t.Fatalf("preview mutation must be 403, got %d", pMutRec.Code)
 	}
 }
+
+func TestAssistantManagerAndDepartmentAutoGrouping(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	// Create company
+	r := doReq(srv, "POST", "/api/companies", map[string]any{"name": "03 Ajans", "code": "03"}, adminCookies)
+	var comp models.Company
+	_ = json.NewDecoder(r.Body).Decode(&comp)
+
+	// Admin creates a Deal with 50000 TRY
+	r = doReq(srv, "POST", "/api/deals", map[string]any{
+		"companyId": comp.ID, "businessName": "Müşteri X", "durationMonths": 6,
+		"contractValue": 50000, "estimatedCost": 15000,
+	}, adminCookies)
+	var deal models.Deal
+	_ = json.NewDecoder(r.Body).Decode(&deal)
+
+	// Admin creates a Satış Elemanı with autoAssignGroup=true
+	r = doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "satis_ali", "password": "TestPass123!", "displayName": "Ali Satış",
+		"role": "employee", "department": "satis", "title": "Satış Elemanı",
+		"employmentType": "company", "companyIds": []string{comp.ID},
+		"autoAssignGroup": true,
+	}, adminCookies)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create sales employee failed: %d %s", r.Code, r.Body.String())
+	}
+	var salesEmp models.User
+	_ = json.NewDecoder(r.Body).Decode(&salesEmp)
+	if salesEmp.Department != "satis" || salesEmp.Title != "Satış Elemanı" || len(salesEmp.GroupIDs) != 1 {
+		t.Fatalf("expected canonical dept=satis, title=Satış Elemanı and 1 auto group, got dept=%s title=%s groups=%v", salesEmp.Department, salesEmp.Title, salesEmp.GroupIDs)
+	}
+
+	// Admin creates a Müdür Yardımcısı (attempting to pass forbidden canManageUsers=true, canManageCosts=true)
+	amPerms := models.DefaultPermissions(models.RoleAssistantManager)
+	amPerms.CanManageUsers = true
+	amPerms.CanManageCosts = true
+	r = doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "mudur_yrd", "password": "TestPass123!", "displayName": "Ayşe Müdür Yrd",
+		"role": "assistant_manager", "department": "satis", "title": "Satış Müdür Yardımcısı",
+		"employmentType": "company", "companyIds": []string{comp.ID},
+		"autoAssignGroup": true, "permissions": amPerms,
+	}, adminCookies)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create assistant_manager failed: %d %s", r.Code, r.Body.String())
+	}
+	var am models.User
+	_ = json.NewDecoder(r.Body).Decode(&am)
+	if am.Permissions.CanManageUsers || am.Permissions.CanManageCosts {
+		t.Fatalf("assistant_manager ceiling violated: %+v", am.Permissions)
+	}
+	// Must join the exact same Satış Grubu without creating a duplicate
+	if len(am.GroupIDs) != 1 || am.GroupIDs[0] != salesEmp.GroupIDs[0] {
+		t.Fatalf("expected assistant_manager to join existing Satış Grubu %v, got %v", salesEmp.GroupIDs, am.GroupIDs)
+	}
+
+	// Login as Müdür Yardımcısı
+	r = doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "mudur_yrd", "password": "TestPass123!"}, nil)
+	if r.Code != http.StatusOK {
+		t.Fatalf("assistant_manager login failed: %d", r.Code)
+	}
+	amCookies := r.Result().Cookies()
+
+	// Assistant Manager CAN create tables, tasks, and manage group members
+	r = doReq(srv, "POST", "/api/tables", map[string]any{
+		"name": "Ekip Takip", "companyId": comp.ID,
+		"columns": []map[string]any{{"key": "ad", "label": "Ad", "type": "text"}},
+	}, amCookies)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("assistant_manager must create tables, got %d %s", r.Code, r.Body.String())
+	}
+	r = doReq(srv, "POST", "/api/tasks", map[string]any{"title": "Müşteri Ara", "companyId": comp.ID, "assignedUserId": salesEmp.ID}, amCookies)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("assistant_manager must create tasks, got %d %s", r.Code, r.Body.String())
+	}
+	r = doReq(srv, "POST", "/api/groups/"+salesEmp.GroupIDs[0]+"/members", map[string]any{"userId": salesEmp.ID, "member": false}, amCookies)
+	if r.Code != http.StatusOK {
+		t.Fatalf("assistant_manager must manage group members, got %d %s", r.Code, r.Body.String())
+	}
+
+	// Assistant Manager CANNOT create users, CANNOT create costs, CANNOT delete admin's deal, CANNOT see deal TRY amounts by default
+	r = doReq(srv, "POST", "/api/users", map[string]any{"username": "rogue", "password": "TestPass123!", "role": "employee"}, amCookies)
+	if r.Code != http.StatusForbidden {
+		t.Fatalf("assistant_manager must NOT create users (403), got %d", r.Code)
+	}
+	r = doReq(srv, "POST", "/api/costs", map[string]any{"companyId": comp.ID, "title": "Gizli", "unitCost": 100}, amCookies)
+	if r.Code != http.StatusForbidden {
+		t.Fatalf("assistant_manager must NOT manage costs (403), got %d", r.Code)
+	}
+	r = doReq(srv, "DELETE", "/api/deals/"+deal.ID, nil, amCookies)
+	if r.Code != http.StatusForbidden {
+		t.Fatalf("assistant_manager must NOT delete admin deal (403), got %d", r.Code)
+	}
+	r = doReq(srv, "GET", "/api/deals", nil, amCookies)
+	var amDeals []models.Deal
+	_ = json.NewDecoder(r.Body).Decode(&amDeals)
+	if len(amDeals) != 1 || amDeals[0].ContractValue != 0 || amDeals[0].EstimatedCost != 0 {
+		t.Fatalf("assistant_manager default FLS must mask deal amounts, got %+v", amDeals)
+	}
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -229,6 +230,15 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Klasman adı zorunludur")
 		return
 	}
+	dept := strings.TrimSpace(strings.ToLower(body.Department))
+	if info, ok := models.FindDepartment(dept); ok {
+		dept = info.Code
+		if body.Color == "" {
+			body.Color = info.Color
+		}
+	} else {
+		dept = ""
+	}
 	color := security.CleanText(body.Color, 20)
 	if color == "" {
 		color = "#0f766e"
@@ -236,6 +246,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	g := &models.Group{
 		ID:                 uuid.NewString(),
 		Name:               body.Name,
+		Department:         dept,
 		CompanyID:          security.CleanText(body.CompanyID, 64),
 		Color:              color,
 		Description:        security.CleanText(body.Description, 240),
@@ -266,6 +277,11 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	body.ID = id
 	body.Name = security.CleanText(body.Name, 80)
 	body.Description = security.CleanText(body.Description, 240)
+	if info, ok := models.FindDepartment(body.Department); ok {
+		body.Department = info.Code
+	} else {
+		body.Department = ""
+	}
 	if err := s.store.UpdateGroup(r.Context(), &body); err != nil {
 		writeError(w, http.StatusInternalServerError, "Klasman güncellenemedi")
 		return
@@ -287,6 +303,121 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), r, user, "delete", "group", id, "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleToggleGroupMember lets Admin, Manager, or Assistant Manager (CanManageGroups)
+// assign/remove company personnel in a Klasman group without granting user-admin rights.
+func (s *Server) handleToggleGroupMember(w http.ResponseWriter, r *http.Request) {
+	actor := security.UserFromContext(r.Context())
+	if actor.Role != models.RoleAdmin && !actor.Permissions.CanManageGroups {
+		writeError(w, http.StatusForbidden, "Klasman üyelerini düzenleme yetkiniz yok")
+		return
+	}
+	groupID := r.PathValue("id")
+	var body struct {
+		UserID string `json:"userId"`
+		Member bool   `json:"member"`
+	}
+	if err := decodeJSON(w, r, 16*1024, &body); err != nil || body.UserID == "" {
+		writeError(w, http.StatusBadRequest, "Geçersiz üye isteği")
+		return
+	}
+	groups, _ := s.store.ListGroups(r.Context())
+	var grp *models.Group
+	for i := range groups {
+		if groups[i].ID == groupID {
+			grp = &groups[i]
+			break
+		}
+	}
+	if grp == nil {
+		writeError(w, http.StatusNotFound, "Klasman grubu bulunamadı")
+		return
+	}
+	target, err := s.store.GetUserByID(r.Context(), body.UserID)
+	if err != nil || target == nil {
+		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
+		return
+	}
+	if target.Role == models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Sistem yöneticisi klasmana eklenemez")
+		return
+	}
+	if actor.Role != models.RoleAdmin {
+		partnerships, _ := s.store.ListPartnerships(r.Context())
+		eff := store.EffectiveCompanyIDs(actor, partnerships, false)
+		if grp.CompanyID != "" && !slices.Contains(eff, grp.CompanyID) {
+			writeError(w, http.StatusForbidden, "Başka şirketin klasmanına müdahale edemezsiniz")
+			return
+		}
+		inScope := false
+		for _, cid := range target.CompanyIDs {
+			if slices.Contains(eff, cid) {
+				inScope = true
+				break
+			}
+		}
+		if !inScope {
+			writeError(w, http.StatusForbidden, "Başka şirketin personeline müdahale edemezsiniz")
+			return
+		}
+	}
+	next := make([]string, 0, len(target.GroupIDs)+1)
+	for _, gid := range target.GroupIDs {
+		if gid != groupID {
+			next = append(next, gid)
+		}
+	}
+	if body.Member {
+		next = append(next, groupID)
+	}
+	target.GroupIDs = next
+	if err := s.store.UpdateUser(r.Context(), target); err != nil {
+		writeError(w, http.StatusInternalServerError, "Klasman üyeliği güncellenemedi")
+		return
+	}
+	action := "group_remove_member"
+	if body.Member {
+		action = "group_add_member"
+	}
+	s.audit(r.Context(), r, actor, action, "group", groupID, target.Username+" -> "+grp.Name)
+	writeJSON(w, http.StatusOK, target)
+}
+
+func (s *Server) ensureDepartmentGroup(ctx context.Context, actor *models.User, deptCode, empType string, companyIDs []string) string {
+	info, ok := models.FindDepartment(deptCode)
+	if !ok {
+		return ""
+	}
+	targetCompanyID := ""
+	if empType != "shared" && len(companyIDs) > 0 {
+		targetCompanyID = companyIDs[0]
+	}
+	groups, err := s.store.ListGroups(ctx)
+	if err != nil {
+		return ""
+	}
+	// Prefer exact match by (companyId, department) or (companyId, canonical group name)
+	for _, g := range groups {
+		if g.CompanyID == targetCompanyID && (g.Department == info.Code || strings.EqualFold(g.Name, info.DefaultGroupName)) {
+			return g.ID
+		}
+	}
+	// Auto-create canonical Klasman group cleanly in SQL
+	newGrp := &models.Group{
+		ID:          uuid.NewString(),
+		Name:        info.DefaultGroupName,
+		Department:  info.Code,
+		CompanyID:   targetCompanyID,
+		Color:       info.Color,
+		Description: info.Label + " birimi standart klasman grubu",
+		CreatedBy:   actor.ID,
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := s.store.CreateGroup(ctx, newGrp); err != nil {
+		return ""
+	}
+	return newGrp.ID
 }
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -324,15 +455,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Username       string              `json:"username"`
-		Password       string              `json:"password"`
-		DisplayName    string              `json:"displayName"`
-		Title          string              `json:"title"`
-		Role           models.Role         `json:"role"`
-		EmploymentType string              `json:"employmentType"`
-		CompanyIDs     []string            `json:"companyIds"`
-		GroupIDs       []string            `json:"groupIds"`
-		Permissions    *models.Permissions `json:"permissions"`
+		Username        string              `json:"username"`
+		Password        string              `json:"password"`
+		DisplayName     string              `json:"displayName"`
+		Title           string              `json:"title"`
+		Department      string              `json:"department"`
+		Role            models.Role         `json:"role"`
+		EmploymentType  string              `json:"employmentType"`
+		CompanyIDs      []string            `json:"companyIds"`
+		GroupIDs        []string            `json:"groupIds"`
+		AutoAssignGroup bool                `json:"autoAssignGroup"`
+		Permissions     *models.Permissions `json:"permissions"`
 	}
 	if err := decodeJSON(w, r, 64*1024, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Geçersiz kullanıcı verisi")
@@ -347,7 +480,11 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = models.RoleEmployee
 	}
-	if actor.Role != models.RoleAdmin && role != models.RoleEmployee && role != models.RoleAccountant {
+	if !models.IsValidRole(role) {
+		writeError(w, http.StatusBadRequest, "Geçersiz rol seçimi")
+		return
+	}
+	if actor.Role != models.RoleAdmin && role != models.RoleEmployee && role != models.RoleAccountant && role != models.RoleAssistantManager {
 		writeError(w, http.StatusForbidden, "Yalnızca sistem yöneticisi müdür veya yönetici oluşturabilir")
 		return
 	}
@@ -383,12 +520,19 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.GroupIDs == nil {
 		body.GroupIDs = []string{}
 	}
+	normDept, normTitle := models.NormalizeJobAssignment(role, body.Department, security.CleanText(body.Title, 80))
+	if body.AutoAssignGroup && role != models.RoleAdmin && normDept != "" {
+		if autoGID := s.ensureDepartmentGroup(r.Context(), actor, normDept, empType, body.CompanyIDs); autoGID != "" && !slices.Contains(body.GroupIDs, autoGID) {
+			body.GroupIDs = append(body.GroupIDs, autoGID)
+		}
+	}
 	u := &models.User{
 		ID:             uuid.NewString(),
 		Username:       body.Username,
 		PasswordHash:   hash,
 		DisplayName:    security.CleanText(body.DisplayName, 100),
-		Title:          security.CleanText(body.Title, 80),
+		Title:          normTitle,
+		Department:     normDept,
 		Role:           role,
 		EmploymentType: empType,
 		CompanyIDs:     body.CompanyIDs,
@@ -430,20 +574,22 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Kullanıcı bulunamadı")
 		return
 	}
-	if target.Role == models.RoleAdmin && actor.Role != models.RoleAdmin {
-		writeError(w, http.StatusForbidden, "Yönetici hesabı düzenlenemez")
+	if (target.Role == models.RoleAdmin || (target.Role == models.RoleManager && target.ID != actor.ID)) && actor.Role != models.RoleAdmin {
+		writeError(w, http.StatusForbidden, "Yönetici veya başka müdür hesabı düzenlenemez")
 		return
 	}
 	var body struct {
-		DisplayName    string              `json:"displayName"`
-		Title          string              `json:"title"`
-		Role           models.Role         `json:"role"`
-		EmploymentType string              `json:"employmentType"`
-		CompanyIDs     []string            `json:"companyIds"`
-		GroupIDs       []string            `json:"groupIds"`
-		Permissions    *models.Permissions `json:"permissions"`
-		IsActive       *bool               `json:"isActive"`
-		NewPassword    string              `json:"newPassword"`
+		DisplayName     string              `json:"displayName"`
+		Title           string              `json:"title"`
+		Department      string              `json:"department"`
+		Role            models.Role         `json:"role"`
+		EmploymentType  string              `json:"employmentType"`
+		CompanyIDs      []string            `json:"companyIds"`
+		GroupIDs        []string            `json:"groupIds"`
+		AutoAssignGroup bool                `json:"autoAssignGroup"`
+		Permissions     *models.Permissions `json:"permissions"`
+		IsActive        *bool               `json:"isActive"`
+		NewPassword     string              `json:"newPassword"`
 	}
 	if err := decodeJSON(w, r, 64*1024, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Geçersiz veri")
@@ -452,10 +598,14 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if body.DisplayName != "" {
 		target.DisplayName = security.CleanText(body.DisplayName, 100)
 	}
-	target.Title = security.CleanText(body.Title, 80)
-	if actor.Role == models.RoleAdmin && body.Role != "" {
-		target.Role = body.Role
-		target.Permissions = models.EnforceRoleCeiling(target.Role, target.Permissions)
+	if body.Role != "" && models.IsValidRole(body.Role) {
+		if actor.Role == models.RoleAdmin {
+			target.Role = body.Role
+			target.Permissions = models.EnforceRoleCeiling(target.Role, target.Permissions)
+		} else if body.Role == models.RoleEmployee || body.Role == models.RoleAccountant || body.Role == models.RoleAssistantManager {
+			target.Role = body.Role
+			target.Permissions = models.EnforceRoleCeiling(target.Role, target.Permissions)
+		}
 	}
 	if body.EmploymentType == "shared" || body.EmploymentType == "company" {
 		target.EmploymentType = body.EmploymentType
@@ -465,6 +615,16 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.GroupIDs != nil {
 		target.GroupIDs = body.GroupIDs
+	}
+	if body.Title != "" || body.Department != "" {
+		normDept, normTitle := models.NormalizeJobAssignment(target.Role, body.Department, security.CleanText(body.Title, 80))
+		target.Department = normDept
+		target.Title = normTitle
+	}
+	if body.AutoAssignGroup && target.Role != models.RoleAdmin && target.Department != "" {
+		if autoGID := s.ensureDepartmentGroup(r.Context(), actor, target.Department, target.EmploymentType, target.CompanyIDs); autoGID != "" && !slices.Contains(target.GroupIDs, autoGID) {
+			target.GroupIDs = append(target.GroupIDs, autoGID)
+		}
 	}
 	if body.Permissions != nil {
 		p := *body.Permissions

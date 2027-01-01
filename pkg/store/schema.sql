@@ -208,3 +208,9 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     attempts INTEGER NOT NULL DEFAULT 0,
     window_start TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Normalized Department & Job Title Catalog Migrations (idempotent)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_users_department ON users(department);
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_groups_department ON groups(department);

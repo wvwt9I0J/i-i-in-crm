@@ -73,6 +73,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/groups", s.requireAuth(s.handleCreateGroup))
 	mux.HandleFunc("PUT /api/groups/{id}", s.requireAuth(s.handleUpdateGroup))
 	mux.HandleFunc("DELETE /api/groups/{id}", s.requireAuth(s.handleDeleteGroup))
+	mux.HandleFunc("POST /api/groups/{id}/members", s.requireAuth(s.handleToggleGroupMember))
 
 	// Users & Permissions
 	mux.HandleFunc("GET /api/users", s.requireAuth(s.handleListUsers))
