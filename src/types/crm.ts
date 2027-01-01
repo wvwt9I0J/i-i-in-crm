@@ -177,6 +177,11 @@ export interface Deal {
   billingCycle?: 'total' | 'monthly'
   commissionRate?: number
   commissionMonths?: number
+  paymentDay?: number
+  nextPaymentAt?: string
+  daysUntilPayment?: number
+  monthlyIncoming?: number
+  monthlyExpense?: number
   managerSplits?: ManagerSplit[]
   elapsedMonths?: number
   remainingMonths?: number
@@ -344,4 +349,37 @@ export interface AnalyticsData {
   costByCategory: Record<string, number>
   byCompany: Record<string, { revenue?: number; cost?: number; deals?: number }>
   byMonth: Record<string, { revenue?: number; cost?: number }>
+}
+
+export interface PaymentNotification {
+  id: string
+  dealId: string
+  companyId: string
+  cycleMonth: string
+  dueDate: string
+  paymentDay: number
+  businessName: string
+  salespersonId?: string
+  salespersonName?: string
+  incomingAmount: number
+  commissionAmount: number
+  expenseAmount: number
+  netManagerAmount: number
+  status: 'upcoming' | 'due' | 'paid'
+  isRead: boolean
+  paidBy?: string
+  paidAt?: string
+  createdAt: string
+}
+
+export interface NotificationsResponse {
+  notifications: PaymentNotification[]
+  unreadCount: number
+  dueCount: number
+  summary: {
+    totalIncoming: number
+    totalCommission: number
+    totalExpense: number
+    totalNetManager: number
+  }
 }

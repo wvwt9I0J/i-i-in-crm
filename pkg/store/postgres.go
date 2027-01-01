@@ -331,7 +331,7 @@ func (s *PostgresStore) DeleteGroup(ctx context.Context, id string) error {
 	return err
 }
 
-const dealSelectCols = `id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, manager_splits, acl, created_by, created_at, updated_at`
+const dealSelectCols = `id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, payment_day, manager_splits, acl, created_by, created_at, updated_at`
 
 func scanDeal(row pgx.Row) (*models.Deal, error) {
 	var d models.Deal
@@ -343,7 +343,7 @@ func scanDeal(row pgx.Row) (*models.Deal, error) {
 		&d.ContractValue, &d.EstimatedCost, &d.Currency, &d.Status, &d.Notes,
 		&d.AssignedUserID, &d.ContractFileID, &d.ContractFileName,
 		&d.ApprovalStatus, &d.ApprovedBy, &d.ApprovedAt,
-		&d.SalespersonID, &d.CommissionBase, &d.BillingCycle, &d.CommissionRate, &d.CommissionMonths,
+		&d.SalespersonID, &d.CommissionBase, &d.BillingCycle, &d.CommissionRate, &d.CommissionMonths, &d.PaymentDay,
 		&splitsB, &aclB, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
@@ -387,12 +387,12 @@ func (s *PostgresStore) CreateDeal(ctx context.Context, d *models.Deal) error {
 		splits = []models.ManagerSplit{}
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO deals (id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, manager_splits, acl, created_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)`,
+		INSERT INTO deals (id, folder, company_id, partnership_id, business_name, website, instagram, contact_name, contact_phone, contact_email, address, duration_months, duration_days, start_at, end_at, contract_value, estimated_cost, currency, status, notes, assigned_user_id, contract_file_id, contract_file_name, approval_status, approved_by, approved_at, salesperson_id, commission_base, billing_cycle, commission_rate, commission_months, payment_day, manager_splits, acl, created_by, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37)`,
 		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.Website, d.Instagram, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
 		d.DurationMonths, d.DurationDays, d.StartAt, d.EndAt, d.ContractValue, d.EstimatedCost, d.Currency, d.Status, d.Notes,
 		d.AssignedUserID, d.ContractFileID, d.ContractFileName, d.ApprovalStatus, d.ApprovedBy, d.ApprovedAt,
-		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, mustJSON(splits),
+		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, d.PaymentDay, mustJSON(splits),
 		mustJSON(d.ACL), d.CreatedBy, d.CreatedAt, d.UpdatedAt)
 	return err
 }
@@ -403,12 +403,12 @@ func (s *PostgresStore) UpdateDeal(ctx context.Context, d *models.Deal) error {
 		splits = []models.ManagerSplit{}
 	}
 	_, err := s.pool.Exec(ctx, `
-		UPDATE deals SET folder=$2, company_id=$3, partnership_id=$4, business_name=$5, website=$6, instagram=$7, contact_name=$8, contact_phone=$9, contact_email=$10, address=$11, duration_months=$12, duration_days=$13, start_at=$14, end_at=$15, contract_value=$16, estimated_cost=$17, currency=$18, status=$19, notes=$20, assigned_user_id=$21, contract_file_id=$22, contract_file_name=$23, approval_status=$24, approved_by=$25, approved_at=$26, salesperson_id=$27, commission_base=$28, billing_cycle=$29, commission_rate=$30, commission_months=$31, manager_splits=$32, acl=$33, updated_at=$34
+		UPDATE deals SET folder=$2, company_id=$3, partnership_id=$4, business_name=$5, website=$6, instagram=$7, contact_name=$8, contact_phone=$9, contact_email=$10, address=$11, duration_months=$12, duration_days=$13, start_at=$14, end_at=$15, contract_value=$16, estimated_cost=$17, currency=$18, status=$19, notes=$20, assigned_user_id=$21, contract_file_id=$22, contract_file_name=$23, approval_status=$24, approved_by=$25, approved_at=$26, salesperson_id=$27, commission_base=$28, billing_cycle=$29, commission_rate=$30, commission_months=$31, payment_day=$32, manager_splits=$33, acl=$34, updated_at=$35
 		WHERE id=$1`,
 		d.ID, d.Folder, d.CompanyID, d.PartnershipID, d.BusinessName, d.Website, d.Instagram, d.ContactName, d.ContactPhone, d.ContactEmail, d.Address,
 		d.DurationMonths, d.DurationDays, d.StartAt, d.EndAt, d.ContractValue, d.EstimatedCost, d.Currency, d.Status, d.Notes,
 		d.AssignedUserID, d.ContractFileID, d.ContractFileName, d.ApprovalStatus, d.ApprovedBy, d.ApprovedAt,
-		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, mustJSON(splits),
+		d.SalespersonID, d.CommissionBase, d.BillingCycle, d.CommissionRate, d.CommissionMonths, d.PaymentDay, mustJSON(splits),
 		mustJSON(d.ACL), d.UpdatedAt)
 	return err
 }
@@ -787,4 +787,93 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, limit int) ([]models.
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+func scanPaymentNotification(row pgx.Row) (*models.PaymentNotification, error) {
+	var n models.PaymentNotification
+	var readB []byte
+	err := row.Scan(
+		&n.ID, &n.DealID, &n.CompanyID, &n.CycleMonth, &n.DueDate, &n.PaymentDay,
+		&n.BusinessName, &n.SalespersonID, &n.SalespersonName,
+		&n.IncomingAmount, &n.CommissionAmount, &n.ExpenseAmount, &n.NetManagerAmount,
+		&n.Status, &readB, &n.PaidBy, &n.PaidAt, &n.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(readB, &n.ReadBy)
+	if n.ReadBy == nil {
+		n.ReadBy = []string{}
+	}
+	return &n, nil
+}
+
+func (s *PostgresStore) ListPaymentNotifications(ctx context.Context) ([]models.PaymentNotification, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, deal_id, company_id, cycle_month, due_date, payment_day, business_name, salesperson_id, salesperson_name, incoming_amount, commission_amount, expense_amount, net_manager_amount, status, read_by, paid_by, paid_at, created_at FROM payment_notifications ORDER BY due_date ASC, created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.PaymentNotification{}
+	for rows.Next() {
+		n, err := scanPaymentNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *n)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetPaymentNotification(ctx context.Context, id string) (*models.PaymentNotification, error) {
+	row := s.pool.QueryRow(ctx, `SELECT id, deal_id, company_id, cycle_month, due_date, payment_day, business_name, salesperson_id, salesperson_name, incoming_amount, commission_amount, expense_amount, net_manager_amount, status, read_by, paid_by, paid_at, created_at FROM payment_notifications WHERE id = $1`, id)
+	n, err := scanPaymentNotification(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return n, err
+}
+
+func (s *PostgresStore) UpsertPaymentNotification(ctx context.Context, n *models.PaymentNotification) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO payment_notifications (id, deal_id, company_id, cycle_month, due_date, payment_day, business_name, salesperson_id, salesperson_name, incoming_amount, commission_amount, expense_amount, net_manager_amount, status, read_by, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		ON CONFLICT (deal_id, cycle_month) DO UPDATE SET
+			company_id = EXCLUDED.company_id,
+			due_date = EXCLUDED.due_date,
+			payment_day = EXCLUDED.payment_day,
+			business_name = EXCLUDED.business_name,
+			salesperson_id = EXCLUDED.salesperson_id,
+			salesperson_name = EXCLUDED.salesperson_name,
+			incoming_amount = EXCLUDED.incoming_amount,
+			commission_amount = EXCLUDED.commission_amount,
+			expense_amount = EXCLUDED.expense_amount,
+			net_manager_amount = EXCLUDED.net_manager_amount,
+			status = CASE WHEN payment_notifications.status = 'paid' THEN 'paid' ELSE EXCLUDED.status END`,
+		n.ID, n.DealID, n.CompanyID, n.CycleMonth, n.DueDate, n.PaymentDay,
+		n.BusinessName, n.SalespersonID, n.SalespersonName,
+		n.IncomingAmount, n.CommissionAmount, n.ExpenseAmount, n.NetManagerAmount,
+		n.Status, mustJSON(n.ReadBy), n.CreatedAt,
+	)
+	return err
+}
+
+func (s *PostgresStore) MarkNotificationRead(ctx context.Context, id, userID string) error {
+	n, err := s.GetPaymentNotification(ctx, id)
+	if err != nil || n == nil {
+		return err
+	}
+	for _, uid := range n.ReadBy {
+		if uid == userID {
+			return nil
+		}
+	}
+	n.ReadBy = append(n.ReadBy, userID)
+	_, err = s.pool.Exec(ctx, `UPDATE payment_notifications SET read_by = $2 WHERE id = $1`, id, mustJSON(n.ReadBy))
+	return err
+}
+
+func (s *PostgresStore) MarkNotificationPaid(ctx context.Context, id, actorID string, paidAt time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE payment_notifications SET status = 'paid', paid_by = $2, paid_at = $3 WHERE id = $1`, id, actorID, paidAt)
+	return err
 }

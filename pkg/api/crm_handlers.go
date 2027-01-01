@@ -199,6 +199,7 @@ func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 		BillingCycle:     billingCycle,
 		CommissionRate:   commRate,
 		CommissionMonths: commMonths,
+		PaymentDay:       body.PaymentDay,
 		ManagerSplits:    mgrSplits,
 		ACL:              cleanACL,
 		CreatedBy:        user.ID,
@@ -209,6 +210,9 @@ func (s *Server) handleCreateDeal(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.CreateDeal(r.Context(), d); err != nil {
 		writeError(w, http.StatusInternalServerError, "Anlaşma kaydedilemedi")
 		return
+	}
+	if d.ApprovalStatus == "approved" {
+		s.syncMonthlyPaymentNotifications(r.Context())
 	}
 	allUsers, _ := s.store.ListUsers(r.Context())
 	partnerships, _ := s.store.ListPartnerships(r.Context())
@@ -326,9 +330,16 @@ func (s *Server) handleUpdateDeal(w http.ResponseWriter, r *http.Request) {
 		body.DurationMonths = max(int(math.Round(float64(body.DurationDays)/30.0)), 1)
 	}
 	store.EnrichDeal(&body)
+	if body.PaymentDay < 1 || body.PaymentDay > 31 {
+		body.PaymentDay = existing.PaymentDay
+	}
+	store.EnrichDeal(&body)
 	if err := s.store.UpdateDeal(r.Context(), &body); err != nil {
 		writeError(w, http.StatusInternalServerError, "Anlaşma güncellenemedi")
 		return
+	}
+	if body.ApprovalStatus == "approved" {
+		s.syncMonthlyPaymentNotifications(r.Context())
 	}
 	allUsers, _ := s.store.ListUsers(r.Context())
 	proj, _ := projectDealForUser(user, body, allUsers, partnerships)

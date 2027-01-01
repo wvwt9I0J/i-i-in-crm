@@ -293,6 +293,7 @@ type Deal struct {
 	BillingCycle     string         `json:"billingCycle"`   // "total" | "monthly"
 	CommissionRate   float64        `json:"commissionRate"`
 	CommissionMonths int            `json:"commissionMonths"`
+	PaymentDay       int            `json:"paymentDay"` // Day of month (1..31) when monthly payment/commission is due
 	ManagerSplits    []ManagerSplit `json:"managerSplits,omitempty"`
 	ACL              AccessRule     `json:"acl"`
 	CreatedBy        string         `json:"createdBy"`
@@ -307,10 +308,14 @@ type Deal struct {
 	RemainingMonths           int     `json:"remainingMonths"`
 	ProgressPercent           float64 `json:"progressPercent"`
 	ComputedStatus            string  `json:"computedStatus"`
-	EmployeeCommissionTotal   float64 `json:"employeeCommissionTotal"`
-	EmployeeCommissionMonthly float64 `json:"employeeCommissionMonthly"`
-	ManagerPoolTotal          float64 `json:"managerPoolTotal"`
-	ManagerPoolMonthly        float64 `json:"managerPoolMonthly"`
+	NextPaymentAt             *time.Time `json:"nextPaymentAt,omitempty"`
+	DaysUntilPayment          int        `json:"daysUntilPayment"`
+	MonthlyIncoming           float64    `json:"monthlyIncoming"`
+	MonthlyExpense            float64    `json:"monthlyExpense"`
+	EmployeeCommissionTotal   float64    `json:"employeeCommissionTotal"`
+	EmployeeCommissionMonthly float64    `json:"employeeCommissionMonthly"`
+	ManagerPoolTotal          float64    `json:"managerPoolTotal"`
+	ManagerPoolMonthly        float64    `json:"managerPoolMonthly"`
 	MyManagerSharePercent     float64 `json:"myManagerSharePercent,omitempty"`
 	MyManagerShareTotal       float64 `json:"myManagerShareTotal,omitempty"`
 	MyManagerShareMonthly     float64 `json:"myManagerShareMonthly,omitempty"`
@@ -431,4 +436,27 @@ type AuditLog struct {
 	IP            string    `json:"ip"`
 	Detail        string    `json:"detail"`
 	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// PaymentNotification represents an idempotent monthly payment/commission alert for a deal cycle.
+type PaymentNotification struct {
+	ID               string     `json:"id"`
+	DealID           string     `json:"dealId"`
+	CompanyID        string     `json:"companyId"`
+	CycleMonth       string     `json:"cycleMonth"` // YYYY-MM
+	DueDate          string     `json:"dueDate"`    // YYYY-MM-DD
+	PaymentDay       int        `json:"paymentDay"` // 1..31
+	BusinessName     string     `json:"businessName"`
+	SalespersonID    string     `json:"salespersonId,omitempty"`
+	SalespersonName  string     `json:"salespersonName,omitempty"`
+	IncomingAmount   float64    `json:"incomingAmount"`   // Monthly incoming client payment
+	CommissionAmount float64    `json:"commissionAmount"` // Monthly employee commission payout
+	ExpenseAmount    float64    `json:"expenseAmount"`    // Monthly estimated cost/expense
+	NetManagerAmount float64    `json:"netManagerAmount"` // Net remaining for manager pool
+	Status           string     `json:"status"`           // "upcoming" | "due" | "paid"
+	ReadBy           []string   `json:"readBy"`
+	IsRead           bool       `json:"isRead"` // Computed per caller
+	PaidBy           string     `json:"paidBy,omitempty"`
+	PaidAt           *time.Time `json:"paidAt,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
 }

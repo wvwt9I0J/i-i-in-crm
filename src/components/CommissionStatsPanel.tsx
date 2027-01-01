@@ -100,6 +100,7 @@ export function CommissionStatsPanel({ user, summary, onNavigate }: Props) {
                         <span>{formatCurrency(d.contractValue)}</span>
                         <span>· %{d.commissionRate || 0}</span>
                         <span>· {d.commissionMonths || d.durationMonths} ay (kalan {d.remainingMonths ?? 0} ay)</span>
+                        <span>· Her ayın {d.paymentDay || 1}. günü</span>
                         {d.contractFileId && (
                           <a href={portalStreamUrl(d.contractFileId)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 underline" style={{ color: 'var(--accent)' }}>
                             <FileText size={10} /> Sözleşme <ExternalLink size={9} />

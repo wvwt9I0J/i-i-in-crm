@@ -989,3 +989,86 @@ func TestCommissionWorkflowPrivacyAndManagerSplit(t *testing.T) {
 	}
 	_ = mgr1; _ = mgr2; _ = myrd; _ = muh; _ = denemeMgr
 }
+
+func TestMonthlyPaymentDayAndAccountantNotifications(t *testing.T) {
+	srv := setupTestServer(t)
+	adminCookies := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil).Result().Cookies()
+
+	var c03, cDeneme models.Company
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "03 Ajans"}, adminCookies).Body.Bytes(), &c03)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/companies", map[string]any{"name": "deneme1"}, adminCookies).Body.Bytes(), &cDeneme)
+
+	var muh, emp1, emp2, denMuh models.User
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "muh_pay", "displayName": "Muhasebe", "password": "TestPass123!", "role": "accountant", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &muh)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "emp_pay1", "displayName": "Eleman 1", "password": "TestPass123!", "role": "employee", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &emp1)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "emp_pay2", "displayName": "Eleman 2", "password": "TestPass123!", "role": "employee", "employmentType": "company", "companyIds": []string{c03.ID}}, adminCookies).Body.Bytes(), &emp2)
+	_ = json.Unmarshal(doReq(srv, "POST", "/api/users", map[string]any{"username": "den_muh", "displayName": "Deneme Muh", "password": "TestPass123!", "role": "accountant", "employmentType": "company", "companyIds": []string{cDeneme.ID}}, adminCookies).Body.Bytes(), &denMuh)
+
+	todayDay := time.Now().UTC().Day()
+	// Create 120,000 TRY / 12-month deal (10,000/mo incoming, 1,200/mo cost, 7% commission = 8,400 total / 700/mo) with paymentDay = today!
+	dRec := doReq(srv, "POST", "/api/deals", map[string]any{
+		"companyId": c03.ID, "businessName": "Mega Otel", "durationMonths": 12,
+		"contractValue": 120000, "estimatedCost": 14400, "salespersonId": emp1.ID,
+		"commissionRate": 7, "commissionMonths": 12, "paymentDay": todayDay,
+	}, adminCookies)
+	if dRec.Code != http.StatusCreated {
+		t.Fatalf("deal create failed: %d %s", dRec.Code, dRec.Body.String())
+	}
+	var deal models.Deal
+	_ = json.Unmarshal(dRec.Body.Bytes(), &deal)
+	if deal.PaymentDay != todayDay || deal.DaysUntilPayment != 0 || deal.MonthlyIncoming != 10000 {
+		t.Fatalf("expected paymentDay=%d daysUntil=0 monthlyIncoming=10000, got day=%d days=%d inc=%.2f", todayDay, deal.PaymentDay, deal.DaysUntilPayment, deal.MonthlyIncoming)
+	}
+
+	muhC := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "muh_pay", "password": "TestPass123!"}, nil).Result().Cookies()
+	e1C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "emp_pay1", "password": "TestPass123!"}, nil).Result().Cookies()
+	e2C := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "emp_pay2", "password": "TestPass123!"}, nil).Result().Cookies()
+	denC := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "den_muh", "password": "TestPass123!"}, nil).Result().Cookies()
+
+	// 1. Accountant receives DUE monthly notification with exact incoming/commission/expense/net figures!
+	var muhResp struct {
+		Notifications []models.PaymentNotification `json:"notifications"`
+		DueCount      int                          `json:"dueCount"`
+	}
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/notifications", nil, muhC).Body.Bytes(), &muhResp)
+	if len(muhResp.Notifications) != 1 || muhResp.DueCount != 1 {
+		t.Fatalf("accountant must get 1 due notification, got %+v", muhResp)
+	}
+	n0 := muhResp.Notifications[0]
+	if n0.IncomingAmount != 10000 || n0.CommissionAmount != 700 || n0.ExpenseAmount != 1200 || n0.NetManagerAmount != 8100 || n0.Status != "due" {
+		t.Fatalf("wrong accounting cashflow numbers: %+v", n0)
+	}
+
+	// 2. Owning Employee (emp1) sees ONLY own payment day & 700 TRY commission (incoming/expense/net MUST be 0!)
+	var e1Resp struct {
+		Notifications []models.PaymentNotification `json:"notifications"`
+	}
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/notifications", nil, e1C).Body.Bytes(), &e1Resp)
+	if len(e1Resp.Notifications) != 1 || e1Resp.Notifications[0].CommissionAmount != 700 || e1Resp.Notifications[0].IncomingAmount != 0 || e1Resp.Notifications[0].NetManagerAmount != 0 {
+		t.Fatalf("emp1 notification FLS violation or missing: %+v", e1Resp.Notifications)
+	}
+
+	// 3. Coworker (emp2) & foreign Accountant (denMuh) MUST see ZERO notifications!
+	var e2Resp, denResp struct {
+		Notifications []models.PaymentNotification `json:"notifications"`
+	}
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/notifications", nil, e2C).Body.Bytes(), &e2Resp)
+	_ = json.Unmarshal(doReq(srv, "GET", "/api/notifications", nil, denC).Body.Bytes(), &denResp)
+	if len(e2Resp.Notifications) != 0 || len(denResp.Notifications) != 0 {
+		t.Fatalf("PRIVACY/TENANT LEAK in notifications! emp2=%d denMuh=%d", len(e2Resp.Notifications), len(denResp.Notifications))
+	}
+
+	// 4. emp1 CANNOT mark paid (403); denMuh CANNOT mark paid (403); Accountant CAN mark paid (200)!
+	if r := doReq(srv, "POST", "/api/notifications/"+n0.ID+"/paid", nil, e1C); r.Code != http.StatusForbidden {
+		t.Fatalf("emp1 must not mark paid (403), got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/notifications/"+n0.ID+"/paid", nil, denC); r.Code != http.StatusForbidden {
+		t.Fatalf("foreign accountant must not mark paid (403), got %d", r.Code)
+	}
+	if r := doReq(srv, "POST", "/api/notifications/"+n0.ID+"/paid", nil, muhC); r.Code != http.StatusOK {
+		t.Fatalf("company accountant must mark paid (200), got %d %s", r.Code, r.Body.String())
+	}
+	_ = muh; _ = emp2; _ = denMuh
+}

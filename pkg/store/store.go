@@ -88,6 +88,12 @@ type Store interface {
 	GetPortalFileBlob(ctx context.Context, id string) ([]byte, error)
 	DeletePortalFile(ctx context.Context, id string) error
 
+	ListPaymentNotifications(ctx context.Context) ([]models.PaymentNotification, error)
+	GetPaymentNotification(ctx context.Context, id string) (*models.PaymentNotification, error)
+	UpsertPaymentNotification(ctx context.Context, n *models.PaymentNotification) error
+	MarkNotificationRead(ctx context.Context, id, userID string) error
+	MarkNotificationPaid(ctx context.Context, id, actorID string, paidAt time.Time) error
+
 	AddAuditLog(ctx context.Context, l *models.AuditLog) error
 	ListAuditLogs(ctx context.Context, limit int) ([]models.AuditLog, error)
 }
@@ -397,7 +403,56 @@ func EnrichDeal(d *models.Deal) {
 		d.ElapsedMonths = months
 		d.RemainingMonths = 0
 	}
+	if d.PaymentDay < 1 || d.PaymentDay > 31 {
+		if !d.StartAt.IsZero() {
+			d.PaymentDay = d.StartAt.Day()
+		} else {
+			d.PaymentDay = 1
+		}
+	}
+	nextPay := ComputeNextPaymentDate(now, d.StartAt, d.EndAt, d.PaymentDay)
+	if nextPay != nil {
+		d.NextPaymentAt = nextPay
+		todayUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		d.DaysUntilPayment = int(math.Round(nextPay.Sub(todayUTC).Hours() / 24.0))
+	} else {
+		d.NextPaymentAt = nil
+		d.DaysUntilPayment = -1
+	}
 	ComputeDealFinancials(d, nil, nil)
+}
+
+// ClampedDayInMonth safely clamps paymentDay (e.g. 31) to the last day of shorter months (e.g. Feb 28/29).
+func ClampedDayInMonth(year int, month time.Month, day int) time.Time {
+	if day < 1 {
+		day = 1
+	}
+	lastDay := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// ComputeNextPaymentDate returns the next monthly payment date on or after today within [start, end].
+func ComputeNextPaymentDate(now, start, end time.Time, paymentDay int) *time.Time {
+	if now.After(end) {
+		return nil
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	cand := ClampedDayInMonth(today.Year(), today.Month(), paymentDay)
+	if cand.Before(today) {
+		nextM := time.Date(today.Year(), today.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		cand = ClampedDayInMonth(nextM.Year(), nextM.Month(), paymentDay)
+	}
+	if !end.IsZero() && cand.After(end) {
+		endDay := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+		if !endDay.Before(today) {
+			return &endDay
+		}
+		return nil
+	}
+	return &cand
 }
 
 func roundMoney(v float64) float64 {
@@ -433,6 +488,8 @@ func ComputeDealFinancials(d *models.Deal, allUsers []models.User, partnerships 
 		empTotal = roundMoney(base * rate / 100.0)
 		empMonthly = roundMoney(empTotal / float64(months))
 	}
+	d.MonthlyIncoming = roundMoney(totalRev / float64(months))
+	d.MonthlyExpense = roundMoney(totalCost / float64(months))
 	d.EmployeeCommissionTotal = empTotal
 	d.EmployeeCommissionMonthly = empMonthly
 

@@ -24,6 +24,7 @@ import {
   roleLabel,
 } from '../lib/permissions'
 import { AppearanceDrawer } from './AppearanceDrawer'
+import { NotificationBell } from './NotificationBell'
 
 export type NavTab = 'dashboard' | 'deals' | 'costs_tasks' | 'tables' | 'office' | 'portal' | 'admin'
 
@@ -152,6 +153,7 @@ export function Layout({ activeTab, onNavigate, children }: Props) {
             )}
           </div>
           <div className="flex items-center gap-2 text-xs text-[var(--text-subtle)]">
+            <NotificationBell />
             <span className="hidden sm:inline font-mono-num">{user.username}</span>
             <button onClick={() => setDrawerOpen(true)} className="crm-btn !py-1 !px-2.5 text-xs">
               <SlidersHorizontal size={13} /> Görünüm

@@ -42,6 +42,7 @@ export function CommissionModal({ deal, preselectedUser, onClose, onSaved }: Pro
   const [billingCycle, setBillingCycle] = useState<'total' | 'monthly'>(deal?.billingCycle || 'total')
   const [commissionRate, setCommissionRate] = useState(deal?.commissionRate ?? 7)
   const [commissionMonths, setCommissionMonths] = useState(deal?.commissionMonths || deal?.durationMonths || 6)
+  const [paymentDay, setPaymentDay] = useState(deal?.paymentDay || new Date().getDate())
   const [notes, setNotes] = useState(deal?.notes || '')
   const [contractFileId, setContractFileId] = useState(deal?.contractFileId || '')
   const [contractFileName, setContractFileName] = useState(deal?.contractFileName || '')
@@ -182,6 +183,7 @@ export function CommissionModal({ deal, preselectedUser, onClose, onSaved }: Pro
             billingCycle,
             commissionRate: Number(commissionRate) || 0,
             commissionMonths: Math.max(Number(commissionMonths) || 1, 1),
+            paymentDay: Math.min(Math.max(Number(paymentDay) || 1, 1), 31),
             autoEqualSplit,
             managerSplits: managerSplitsPayload,
             notes,
@@ -216,6 +218,7 @@ export function CommissionModal({ deal, preselectedUser, onClose, onSaved }: Pro
             billingCycle,
             commissionRate: Number(commissionRate) || 0,
             commissionMonths: Math.max(Number(commissionMonths) || 1, 1),
+            paymentDay: Math.min(Math.max(Number(paymentDay) || 1, 1), 31),
             managerSplits: managerSplitsPayload,
             contractFileId,
             contractFileName,
@@ -361,6 +364,14 @@ export function CommissionModal({ deal, preselectedUser, onClose, onSaved }: Pro
             <select className="crm-input" value={billingCycle} onChange={(e) => setBillingCycle(e.target.value as 'total' | 'monthly')}>
               <option value="total">Toplam Sözleşme Tutarı (Ay sayısına bölünür)</option>
               <option value="monthly">Aylık Tutar (Her ay × süre kadar çarpılır)</option>
+            </select>
+          </div>
+          <div className="col-span-2 sm:col-span-4">
+            <label className="block text-[11px] text-[var(--text-muted)] mb-1">Aylık Ödeme / Komisyon Günü (Her ayın bu gününde muhasebeye & ilgili elemana bildirim gider)</label>
+            <select className="crm-input font-mono-num" value={paymentDay} onChange={(e) => setPaymentDay(Number(e.target.value))}>
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                <option key={day} value={day}>Her ayın {day}. günü</option>
+              ))}
             </select>
           </div>
         </div>

@@ -92,6 +92,9 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("PUT /api/deals/{id}/commission", s.requireAuth(s.handleUpdateDealCommission))
 	mux.HandleFunc("DELETE /api/deals/{id}", s.requireAuth(s.handleDeleteDeal))
 	mux.HandleFunc("GET /api/commissions/summary", s.requireAuth(s.handleCommissionSummary))
+	mux.HandleFunc("GET /api/notifications", s.requireAuth(s.handleListNotifications))
+	mux.HandleFunc("POST /api/notifications/{id}/read", s.requireAuth(s.handleMarkNotificationRead))
+	mux.HandleFunc("POST /api/notifications/{id}/paid", s.requireAuth(s.handleMarkNotificationPaid))
 
 	// Costs (Maliyet Tablosu)
 	mux.HandleFunc("GET /api/costs", s.requireAuth(s.handleListCosts))

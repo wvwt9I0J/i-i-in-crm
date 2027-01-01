@@ -231,3 +231,31 @@ ALTER TABLE deals ADD COLUMN IF NOT EXISTS commission_months INTEGER NOT NULL DE
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS manager_splits JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_deals_salesperson_id ON deals(salesperson_id);
 CREATE INDEX IF NOT EXISTS idx_deals_approval_status ON deals(approval_status);
+
+-- Monthly Payment Day & Automated Accounting/Commission Notifications (idempotent)
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS payment_day INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS payment_notifications (
+    id TEXT PRIMARY KEY,
+    deal_id TEXT NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+    company_id TEXT NOT NULL DEFAULT '',
+    cycle_month TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    payment_day INTEGER NOT NULL DEFAULT 1,
+    business_name TEXT NOT NULL DEFAULT '',
+    salesperson_id TEXT NOT NULL DEFAULT '',
+    salesperson_name TEXT NOT NULL DEFAULT '',
+    incoming_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+    commission_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+    expense_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+    net_manager_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'upcoming',
+    read_by JSONB NOT NULL DEFAULT '[]'::jsonb,
+    paid_by TEXT NOT NULL DEFAULT '',
+    paid_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(deal_id, cycle_month)
+);
+CREATE INDEX IF NOT EXISTS idx_pay_notif_company_id ON payment_notifications(company_id);
+CREATE INDEX IF NOT EXISTS idx_pay_notif_due_date ON payment_notifications(due_date);
+CREATE INDEX IF NOT EXISTS idx_pay_notif_salesperson ON payment_notifications(salesperson_id);

@@ -54,6 +54,7 @@ export function DealFormModal({ editingDeal, defaultFolder, onClose, onSaved }: 
     salespersonId: editingDeal?.salespersonId || (isEmp ? user?.id || '' : ''),
     commissionRate: editingDeal?.commissionRate || 0,
     commissionMonths: editingDeal?.commissionMonths || editingDeal?.durationMonths || 6,
+    paymentDay: editingDeal?.paymentDay || now.getDate(),
     commissionBase: (editingDeal?.commissionBase || 'revenue') as 'revenue' | 'profit',
     billingCycle: (editingDeal?.billingCycle || 'total') as 'total' | 'monthly',
     contractFileId: editingDeal?.contractFileId || '',
@@ -109,6 +110,7 @@ export function DealFormModal({ editingDeal, defaultFolder, onClose, onSaved }: 
         durationDays: Number(form.durationDays) || 30,
         commissionRate: canEditComm ? Number(form.commissionRate) || 0 : 0,
         commissionMonths: Number(form.commissionMonths) || Number(form.durationMonths) || 1,
+        paymentDay: Math.min(Math.max(Number(form.paymentDay) || 1, 1), 31),
       }
       if (editingDeal) {
         await apiFetch(`/api/deals/${editingDeal.id}`, { method: 'PUT', body: JSON.stringify(payload) })
@@ -192,6 +194,14 @@ export function DealFormModal({ editingDeal, defaultFolder, onClose, onSaved }: 
           <div>
             <label className="block text-[11px] text-[var(--text-muted)] mb-1">Bitiş Tarihi</label>
             <input type="datetime-local" className="crm-input font-mono-num text-xs" value={form.endAt} onChange={(e) => setForm({ ...form, endAt: e.target.value })} />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] text-[var(--text-muted)] mb-1">Aylık Ödeme / Komisyon Günü (Her Ayın Kaçı? · Muhasebe Bildirimi)</label>
+            <select className="crm-input font-mono-num" value={form.paymentDay} onChange={(e) => setForm({ ...form, paymentDay: Number(e.target.value) })}>
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                <option key={day} value={day}>Her ayın {day}. günü</option>
+              ))}
+            </select>
           </div>
         </div>
 

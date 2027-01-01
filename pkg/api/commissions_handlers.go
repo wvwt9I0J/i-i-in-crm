@@ -202,6 +202,7 @@ func (s *Server) handleUpdateDealCommission(w http.ResponseWriter, r *http.Reque
 		BillingCycle     string                `json:"billingCycle"`
 		CommissionRate   *float64              `json:"commissionRate"`
 		CommissionMonths *int                  `json:"commissionMonths"`
+		PaymentDay       *int                  `json:"paymentDay"`
 		ManagerSplits    []models.ManagerSplit `json:"managerSplits"`
 		AutoEqualSplit   bool                  `json:"autoEqualSplit"`
 		Notes            *string               `json:"notes"`
@@ -273,6 +274,9 @@ func (s *Server) handleUpdateDealCommission(w http.ResponseWriter, r *http.Reque
 	if body.CommissionMonths != nil && *body.CommissionMonths > 0 {
 		existing.CommissionMonths = *body.CommissionMonths
 	}
+	if body.PaymentDay != nil && *body.PaymentDay >= 1 && *body.PaymentDay <= 31 {
+		existing.PaymentDay = *body.PaymentDay
+	}
 	if body.AutoEqualSplit {
 		existing.ManagerSplits = []models.ManagerSplit{}
 	} else if body.ManagerSplits != nil {
@@ -292,6 +296,9 @@ func (s *Server) handleUpdateDealCommission(w http.ResponseWriter, r *http.Reque
 	if err := s.store.UpdateDeal(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "Komisyon ayarları kaydedilemedi")
 		return
+	}
+	if existing.ApprovalStatus == "approved" {
+		s.syncMonthlyPaymentNotifications(r.Context())
 	}
 
 	allUsers, _ := s.store.ListUsers(r.Context())

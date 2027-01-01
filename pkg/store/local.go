@@ -25,8 +25,9 @@ type localSnapshot struct {
 	CustomTables []models.CustomTable `json:"customTables"`
 	CustomRows   []models.CustomRow   `json:"customRows"`
 	OfficeDocs   []models.OfficeDoc   `json:"officeDocs"`
-	PortalFiles  []models.PortalFile  `json:"portalFiles"`
-	AuditLogs    []models.AuditLog    `json:"auditLogs"`
+	PortalFiles          []models.PortalFile          `json:"portalFiles"`
+	PaymentNotifications []models.PaymentNotification `json:"paymentNotifications"`
+	AuditLogs            []models.AuditLog            `json:"auditLogs"`
 }
 
 type LocalStore struct {
@@ -764,4 +765,87 @@ func (s *LocalStore) ListAuditLogs(ctx context.Context, limit int) ([]models.Aud
 		out = append(out, s.data.AuditLogs[i])
 	}
 	return out, nil
+}
+
+func (s *LocalStore) ListPaymentNotifications(ctx context.Context) ([]models.PaymentNotification, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]models.PaymentNotification, len(s.data.PaymentNotifications))
+	copy(out, s.data.PaymentNotifications)
+	sort.Slice(out, func(i, j int) bool { return out[i].DueDate < out[j].DueDate })
+	return out, nil
+}
+
+func (s *LocalStore) GetPaymentNotification(ctx context.Context, id string) (*models.PaymentNotification, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.data.PaymentNotifications {
+		if s.data.PaymentNotifications[i].ID == id {
+			cp := s.data.PaymentNotifications[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *LocalStore) UpsertPaymentNotification(ctx context.Context, n *models.PaymentNotification) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.PaymentNotifications {
+		cur := &s.data.PaymentNotifications[i]
+		if cur.DealID == n.DealID && cur.CycleMonth == n.CycleMonth {
+			cur.CompanyID = n.CompanyID
+			cur.DueDate = n.DueDate
+			cur.PaymentDay = n.PaymentDay
+			cur.BusinessName = n.BusinessName
+			cur.SalespersonID = n.SalespersonID
+			cur.SalespersonName = n.SalespersonName
+			cur.IncomingAmount = n.IncomingAmount
+			cur.CommissionAmount = n.CommissionAmount
+			cur.ExpenseAmount = n.ExpenseAmount
+			cur.NetManagerAmount = n.NetManagerAmount
+			if cur.Status != "paid" {
+				cur.Status = n.Status
+			}
+			return s.saveLocked()
+		}
+	}
+	cp := *n
+	if cp.ReadBy == nil {
+		cp.ReadBy = []string{}
+	}
+	s.data.PaymentNotifications = append(s.data.PaymentNotifications, cp)
+	return s.saveLocked()
+}
+
+func (s *LocalStore) MarkNotificationRead(ctx context.Context, id, userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.PaymentNotifications {
+		if s.data.PaymentNotifications[i].ID == id {
+			for _, uid := range s.data.PaymentNotifications[i].ReadBy {
+				if uid == userID {
+					return nil
+				}
+			}
+			s.data.PaymentNotifications[i].ReadBy = append(s.data.PaymentNotifications[i].ReadBy, userID)
+			return s.saveLocked()
+		}
+	}
+	return nil
+}
+
+func (s *LocalStore) MarkNotificationPaid(ctx context.Context, id, actorID string, paidAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.PaymentNotifications {
+		if s.data.PaymentNotifications[i].ID == id {
+			s.data.PaymentNotifications[i].Status = "paid"
+			s.data.PaymentNotifications[i].PaidBy = actorID
+			t := paidAt
+			s.data.PaymentNotifications[i].PaidAt = &t
+			return s.saveLocked()
+		}
+	}
+	return nil
 }

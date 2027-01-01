@@ -329,6 +329,14 @@ export function DealsPage() {
                       <div className="font-mono-num text-[11px] mt-1">
                         <strong>{cMonths} ay</strong> · Kalan: <strong>{remMonths} ay</strong> ({d.remainingDays} gün)
                       </div>
+                      <div className="font-mono-num text-[11px] mt-0.5 text-[var(--text-muted)]">
+                        Ödeme: <strong>Her ayın {d.paymentDay || 1}. günü</strong>
+                        {d.nextPaymentAt && (
+                          <span style={{ color: (d.daysUntilPayment ?? 99) <= 3 ? 'var(--warn)' : undefined }}>
+                            {' '}· {d.daysUntilPayment === 0 ? 'Bugün!' : new Date(d.nextPaymentAt).toLocaleDateString('tr-TR')}
+                          </span>
+                        )}
+                      </div>
                       <div className="w-28 h-1 bg-[var(--surface-2)] rounded-full mt-1 overflow-hidden">
                         <div className="h-full" style={{ width: `${Math.min(d.progressPercent, 100)}%`, background: 'var(--accent)' }} />
                       </div>
