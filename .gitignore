@@ -21,3 +21,5 @@ bin/
 Thumbs.db
 .vscode/
 *.tsbuildinfo
+.vercel
+.env*

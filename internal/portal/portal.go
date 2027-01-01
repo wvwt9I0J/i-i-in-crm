@@ -53,10 +53,10 @@ type IngestResult struct {
 
 func (e *Engine) PrepareCompressed(raw []byte, originalName string, alreadyZipped bool) (*IngestResult, error) {
 	if int64(len(raw)) == 0 {
-		return nil, errors.New("boş dosya yüklenemez")
+		return nil, errors.New("boÅŸ dosya yÃ¼klenemez")
 	}
 	if int64(len(raw)) > e.cfg.PortalMaxUploadBytes {
-		return nil, fmt.Errorf("yükleme limiti aşıldı (en fazla %d MB sıkıştırılmış paket)", e.cfg.PortalMaxUploadBytes/(1024*1024))
+		return nil, fmt.Errorf("yÃ¼kleme limiti aÅŸÄ±ldÄ± (en fazla %d MB sÄ±kÄ±ÅŸtÄ±rÄ±lmÄ±ÅŸ paket)", e.cfg.PortalMaxUploadBytes/(1024*1024))
 	}
 
 	var zipBytes []byte
@@ -66,21 +66,21 @@ func (e *Engine) PrepareCompressed(raw []byte, originalName string, alreadyZippe
 	if alreadyZipped && isZipSignature(raw) {
 		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 		if err != nil || len(zr.File) == 0 {
-			return nil, errors.New("geçersiz ZIP paketi")
+			return nil, errors.New("geÃ§ersiz ZIP paketi")
 		}
 		rc, err := zr.File[0].Open()
 		if err != nil {
-			return nil, errors.New("ZIP içeriği açılamadı")
+			return nil, errors.New("ZIP iÃ§eriÄŸi aÃ§Ä±lamadÄ±")
 		}
 		defer rc.Close()
 
 		h := sha256.New()
 		n, err := io.Copy(h, io.LimitReader(rc, e.cfg.PortalMaxDecompBytes+1))
 		if err != nil {
-			return nil, errors.New("ZIP bütünlük kontrolü başarısız")
+			return nil, errors.New("ZIP bÃ¼tÃ¼nlÃ¼k kontrolÃ¼ baÅŸarÄ±sÄ±z")
 		}
 		if n > e.cfg.PortalMaxDecompBytes {
-			return nil, errors.New("güvenlik duvarı: ZIP bombası tespit edildi")
+			return nil, errors.New("gÃ¼venlik duvarÄ±: ZIP bombasÄ± tespit edildi")
 		}
 		zipBytes = raw
 		origSize = n
@@ -129,13 +129,11 @@ func (e *Engine) PrepareCompressed(raw []byte, originalName string, alreadyZippe
 
 func (e *Engine) Persist(ctx context.Context, meta *models.PortalFile, zipBytes []byte) error {
 	if e.cfg.BlobToken != "" {
-		blobURL, err := e.uploadToVercelBlob(ctx, fmt.Sprintf("portal/%s.zip", meta.ID), zipBytes)
-		if err != nil {
-			return err
+		if blobURL, err := e.uploadToVercelBlob(ctx, fmt.Sprintf("portal/%s.zip", meta.ID), zipBytes); err == nil && blobURL != "" {
+			meta.StorageBackend = "blob"
+			meta.StorageKey = blobURL
+			return e.store.CreatePortalFile(ctx, meta, nil)
 		}
-		meta.StorageBackend = "blob"
-		meta.StorageKey = blobURL
-		return e.store.CreatePortalFile(ctx, meta, nil)
 	}
 	if e.store.BackendName() == "postgres" {
 		meta.StorageBackend = "postgres"
@@ -163,12 +161,12 @@ func (e *Engine) StreamDecompressed(ctx context.Context, w http.ResponseWriter, 
 		zipBytes, err = e.store.GetPortalFileBlob(ctx, meta.ID)
 	}
 	if err != nil || len(zipBytes) == 0 {
-		return errors.New("portal dosyası bulunamadı")
+		return errors.New("portal dosyasÄ± bulunamadÄ±")
 	}
 
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil || len(zr.File) == 0 {
-		return errors.New("portal arşivi bozuk")
+		return errors.New("portal arÅŸivi bozuk")
 	}
 	rc, err := zr.File[0].Open()
 	if err != nil {
@@ -228,14 +226,17 @@ func (e *Engine) uploadToVercelBlob(ctx context.Context, pathname string, data [
 	}
 	req.Header.Set("Authorization", "Bearer "+e.cfg.BlobToken)
 	req.Header.Set("Content-Type", "application/zip")
-	req.Header.Set("x-api-version", "7")
+	req.Header.Set("x-content-type", "application/zip")
+	req.Header.Set("x-api-version", "12")
+	req.Header.Set("x-access", "private")
+	req.Header.Set("x-vercel-blob-access", "private")
 	resp, err := e.http.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("vercel blob yükleme hatası (%d)", resp.StatusCode)
+		return "", fmt.Errorf("vercel blob yÃ¼kleme hatasÄ± (%d)", resp.StatusCode)
 	}
 	var out struct {
 		URL string `json:"url"`
@@ -258,7 +259,7 @@ func (e *Engine) downloadFromVercelBlob(ctx context.Context, url string) ([]byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("vercel blob okuma hatası (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("vercel blob okuma hatasÄ± (%d)", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, e.cfg.PortalMaxUploadBytes+1024))
 }
