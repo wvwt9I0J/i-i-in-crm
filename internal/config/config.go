@@ -62,10 +62,10 @@ func Load() *Config {
 		BlobToken:            strings.TrimSpace(os.Getenv("BLOB_READ_WRITE_TOKEN")),
 		AdminUsername:        strings.TrimSpace(os.Getenv("ADMIN_USERNAME")),
 		AdminPassword:        os.Getenv("ADMIN_PASSWORD"),
-		AdminDisplayName:     envOr("ADMIN_DISPLAY_NAME", "Sistem Yöneticisi"),
+		AdminDisplayName:     envOr("ADMIN_DISPLAY_NAME", "Sistem YÃ¶neticisi"),
 		PortalMaxUploadBytes: int64(maxUploadMB) * 1024 * 1024,
 		PortalMaxDecompBytes: int64(maxDecompMB) * 1024 * 1024,
-		LocalDataDir:         envOr("LOCAL_DATA_DIR", ".local-data"),
+		LocalDataDir:         func() string { if isVercel { return envOr("LOCAL_DATA_DIR", "/tmp/bdy-crm-data") }; return envOr("LOCAL_DATA_DIR", ".local-data") }(),
 	}
 }
 
