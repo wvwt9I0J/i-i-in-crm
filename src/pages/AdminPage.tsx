@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Building2, Link2, Plus, ShieldAlert, Trash2, Users, Layers } from 'lucide-react'
+import { Building2, Eye, EyeOff, Link2, Plus, ShieldAlert, Trash2, Users, Layers } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import type { AuditLog, Permissions, Role, User } from '../types/crm'
@@ -44,11 +44,22 @@ export function AdminPage() {
   const [grpForm, setGrpForm] = useState({ name: '', companyId: '', color: '#0f766e', description: '' })
   // User form
   const [editUserId, setEditUserId] = useState<string | null>(null)
+  const [changePassMode, setChangePassMode] = useState(false)
+  const [showUserPass, setShowUserPass] = useState(false)
   const [userForm, setUserForm] = useState({
-    username: '', password: '', displayName: '', title: '', role: 'employee' as Role,
+    username: '', password: '', confirmPassword: '', displayName: '', title: '', role: 'employee' as Role,
     employmentType: 'company' as 'company' | 'shared', companyIds: [] as string[], groupIds: [] as string[],
     permissions: DEFAULT_EMP_PERMS,
   })
+  const resetUserForm = () => {
+    setEditUserId(null)
+    setChangePassMode(false)
+    setShowUserPass(false)
+    setUserForm({
+      username: '', password: '', confirmPassword: '', displayName: '', title: '', role: 'employee',
+      employmentType: 'company', companyIds: [], groupIds: [], permissions: DEFAULT_EMP_PERMS,
+    })
+  }
 
   useEffect(() => {
     if (subTab === 'audit' && isAdmin) {
@@ -91,6 +102,17 @@ export function AdminPage() {
 
   const saveUser = async (e: React.FormEvent) => {
     e.preventDefault()
+    const settingPassword = !editUserId || changePassMode
+    if (settingPassword) {
+      if (userForm.password.length < 6) {
+        setErr('Şifre en az 6 karakter olmalıdır.')
+        return
+      }
+      if (userForm.password !== userForm.confirmPassword) {
+        setErr('Girilen iki şifre birbiriyle eşleşmiyor. Lütfen göz ikonundan kontrol edin.')
+        return
+      }
+    }
     try {
       if (editUserId) {
         await apiFetch(`/api/users/${editUserId}`, {
@@ -103,28 +125,41 @@ export function AdminPage() {
             companyIds: userForm.companyIds,
             groupIds: userForm.groupIds,
             permissions: userForm.permissions,
-            newPassword: userForm.password || undefined,
+            newPassword: changePassMode ? userForm.password : undefined,
           }),
         })
-        flash('Kullanıcı güncellendi.')
+        flash(changePassMode ? `${userForm.username} şifresi güncellendi ve veritabanında doğrulandı.` : 'Kullanıcı bilgileri güncellendi.')
       } else {
-        await apiFetch('/api/users', { method: 'POST', body: JSON.stringify(userForm) })
-        flash('Kullanıcı oluşturuldu.')
+        await apiFetch('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: userForm.username.trim(),
+            password: userForm.password,
+            displayName: userForm.displayName,
+            title: userForm.title,
+            role: userForm.role,
+            employmentType: userForm.employmentType,
+            companyIds: userForm.companyIds,
+            groupIds: userForm.groupIds,
+            permissions: userForm.permissions,
+          }),
+        })
+        flash(`${userForm.username.trim()} oluşturuldu ve giriş şifresi veritabanında doğrulandı.`)
       }
-      setEditUserId(null)
-      setUserForm({
-        username: '', password: '', displayName: '', title: '', role: 'employee',
-        employmentType: 'company', companyIds: [], groupIds: [], permissions: DEFAULT_EMP_PERMS,
-      })
+      resetUserForm()
       await refreshWorkspace()
     } catch (e) { fail(e) }
   }
 
   const startEditUser = (u: User) => {
     setEditUserId(u.id)
+    setChangePassMode(false)
+    setShowUserPass(false)
+    setErr('')
     setUserForm({
       username: u.username,
       password: '',
+      confirmPassword: '',
       displayName: u.displayName,
       title: u.title,
       role: u.role,
@@ -316,25 +351,92 @@ export function AdminPage() {
       {/* USERS & PERMISSIONS */}
       {subTab === 'users' && (
         <div className="grid grid-cols-1 xl:grid-cols-[420px_1fr] gap-8">
-          <form onSubmit={saveUser} className="space-y-3.5 pb-6 xl:border-r xl:border-[var(--line)] xl:pr-6">
+          <form onSubmit={saveUser} autoComplete="off" className="space-y-3.5 pb-6 xl:border-r xl:border-[var(--line)] xl:pr-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">{editUserId ? 'Kullanıcı Yetkilerini Düzenle' : 'Yeni Müdür / Eleman Ekle'}</h2>
               {editUserId && (
-                <button type="button" onClick={() => setEditUserId(null)} className="text-xs text-[var(--text-subtle)] underline cursor-pointer">
+                <button type="button" onClick={resetUserForm} className="text-xs text-[var(--text-subtle)] underline cursor-pointer">
                   Yeni Ekleme Moduna Dön
                 </button>
               )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Kullanıcı Adı *</label>
-                <input required disabled={Boolean(editUserId)} className="crm-input" value={userForm.username} onChange={(e) => setUserForm({ ...userForm, username: e.target.value })} />
+              <div className="col-span-2">
+                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Kullanıcı Adı * (Girişte aynen yazılır)</label>
+                <input
+                  required
+                  disabled={Boolean(editUserId)}
+                  autoComplete="off"
+                  name="crm_new_username"
+                  className="crm-input font-mono-num"
+                  placeholder="Örn: deniz03ceo"
+                  value={userForm.username}
+                  onChange={(e) => setUserForm({ ...userForm, username: e.target.value.replace(/\s+/g, '') })}
+                />
               </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-subtle)] mb-1">{editUserId ? 'Yeni Şifre (opsiyonel)' : 'Şifre *'}</label>
-                <input type="password" required={!editUserId} minLength={6} className="crm-input" value={userForm.password} onChange={(e) => setUserForm({ ...userForm, password: e.target.value })} />
-              </div>
+
+              {editUserId && (
+                <div className="col-span-2">
+                  <label className="flex items-center gap-2 text-xs font-medium cursor-pointer py-1">
+                    <input
+                      type="checkbox"
+                      checked={changePassMode}
+                      onChange={(e) => {
+                        setChangePassMode(e.target.checked)
+                        setUserForm({ ...userForm, password: '', confirmPassword: '' })
+                      }}
+                    />
+                    <span>Bu kullanıcının şifresini değiştir</span>
+                  </label>
+                </div>
+              )}
+
+              {(!editUserId || changePassMode) && (
+                <>
+                  <div>
+                    <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Şifre * (en az 6 karakter)</label>
+                    <div className="relative">
+                      <input
+                        type={showUserPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        name="crm_new_pass_1"
+                        className="crm-input !pr-9 font-mono-num"
+                        value={userForm.password}
+                        onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUserPass(!showUserPass)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-subtle)] cursor-pointer"
+                        title={showUserPass ? 'Gizle' : 'Göster'}
+                      >
+                        {showUserPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Şifre Tekrar *</label>
+                    <input
+                      type={showUserPass ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      name="crm_new_pass_2"
+                      className="crm-input font-mono-num"
+                      value={userForm.confirmPassword}
+                      onChange={(e) => setUserForm({ ...userForm, confirmPassword: e.target.value })}
+                    />
+                  </div>
+                  {(userForm.password !== userForm.password.trim()) && (
+                    <div className="col-span-2 text-[11px] px-2.5 py-1.5 rounded" style={{ background: 'var(--warn-bg)', color: 'var(--warn)' }}>
+                      Uyarı: Şifrenin başında veya sonunda boşluk karakteri var.
+                    </div>
+                  )}
+                </>
+              )}
               <div>
                 <label className="block text-[11px] text-[var(--text-subtle)] mb-1">Ad Soyad *</label>
                 <input required className="crm-input" value={userForm.displayName} onChange={(e) => setUserForm({ ...userForm, displayName: e.target.value })} />

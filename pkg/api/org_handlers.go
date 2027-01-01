@@ -399,8 +399,15 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Kullanıcı oluşturulamadı")
 		return
 	}
+	// Read-after-write DB proof: guarantee stored hash verifies against submitted password
+	saved, vErr := s.store.GetUserByUsername(r.Context(), u.Username)
+	if vErr != nil || saved == nil || !security.VerifyPassword(saved.PasswordHash, body.Password) {
+		_ = s.store.DeleteUser(r.Context(), u.ID)
+		writeError(w, http.StatusInternalServerError, "Veritabanı şifre doğrulaması başarısız oldu, kayıt geri alındı")
+		return
+	}
 	s.audit(r.Context(), r, actor, "create", "user", u.ID, u.Username+" role="+string(u.Role))
-	writeJSON(w, http.StatusCreated, u)
+	writeJSON(w, http.StatusCreated, saved)
 }
 
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +486,22 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Kullanıcı güncellenemedi")
 		return
 	}
-	s.audit(r.Context(), r, actor, "update", "user", target.ID, target.Username)
+	if body.NewPassword != "" {
+		_ = s.store.UnlockUser(r.Context(), target.ID)
+		target.FailedAttempts = 0
+		target.LockedUntil = nil
+		saved, vErr := s.store.GetUserByUsername(r.Context(), target.Username)
+		if vErr != nil || saved == nil || !security.VerifyPassword(saved.PasswordHash, body.NewPassword) {
+			writeError(w, http.StatusInternalServerError, "Yeni şifre veritabanında doğrulanamadı")
+			return
+		}
+		target = saved
+	}
+	detail := target.Username
+	if body.NewPassword != "" {
+		detail += " (password_updated)"
+	}
+	s.audit(r.Context(), r, actor, "update", "user", target.ID, detail)
 	writeJSON(w, http.StatusOK, target)
 }
 

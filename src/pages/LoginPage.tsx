@@ -78,6 +78,12 @@ export function LoginPage() {
             </div>
           </div>
 
+          {password !== password.trim() && (
+            <div className="text-xs px-3 py-2 rounded" style={{ background: 'var(--warn-bg)', color: 'var(--warn)' }}>
+              Dikkat: Şifre alanında başta veya sonda boşluk karakteri bulunuyor.
+            </div>
+          )}
+
           {error && (
             <div className="text-xs px-3 py-2 rounded border" style={{ background: 'var(--danger-bg)', color: 'var(--danger)', borderColor: 'var(--danger)' }}>
               {error}

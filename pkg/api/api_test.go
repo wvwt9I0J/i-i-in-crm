@@ -271,3 +271,69 @@ func TestHardenedAuthLockoutAndRevocation(t *testing.T) {
 		t.Fatalf("expected 401 after session revoke, got %d", me2.Code)
 	}
 }
+
+func TestTurkishPasswordAndUpdatePreservation(t *testing.T) {
+	srv := setupTestServer(t)
+	adminRec := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "ALLAH48", "password": "Aynenkanka1881?/",
+	}, nil)
+	adminCookies := adminRec.Result().Cookies()
+
+	trPass := "ŞifreĞüçİıÖ1881?/"
+	uRec := doReq(srv, "POST", "/api/users", map[string]any{
+		"username": "turkce_mudur", "password": trPass, "displayName": "Müdür Test",
+		"role": "manager", "employmentType": "shared",
+	}, adminCookies)
+	if uRec.Code != http.StatusCreated {
+		t.Fatalf("create turkish user failed: %d %s", uRec.Code, uRec.Body.String())
+	}
+	var u models.User
+	_ = json.Unmarshal(uRec.Body.Bytes(), &u)
+
+	// Login with Turkish UTF-8 + symbol password
+	l1 := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "turkce_mudur", "password": trPass,
+	}, nil)
+	if l1.Code != http.StatusOK {
+		t.Fatalf("turkish password login failed: %d %s", l1.Code, l1.Body.String())
+	}
+
+	// Update user WITHOUT newPassword -> password must stay unchanged
+	upd1 := doReq(srv, "PUT", "/api/users/"+u.ID, map[string]any{
+		"displayName": "Müdür Güncel", "title": "CEO", "role": "manager", "employmentType": "shared",
+	}, adminCookies)
+	if upd1.Code != http.StatusOK {
+		t.Fatalf("update without password failed: %d", upd1.Code)
+	}
+	l2 := doReq(srv, "POST", "/api/auth/login", map[string]string{
+		"username": "turkce_mudur", "password": trPass,
+	}, nil)
+	if l2.Code != http.StatusOK {
+		t.Fatalf("login after non-password update failed: %d", l2.Code)
+	}
+
+	// Fail 3 times, then Admin resets password -> failedAttempts resets to 0 and new password works
+	for i := 0; i < 3; i++ {
+		doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "turkce_mudur", "password": "wrong"}, nil)
+	}
+	newPass := "YeniÇğİı2027!?"
+	upd2 := doReq(srv, "PUT", "/api/users/"+u.ID, map[string]any{
+		"displayName": "Müdür Güncel", "role": "manager", "employmentType": "shared", "newPassword": newPass,
+	}, adminCookies)
+	if upd2.Code != http.StatusOK {
+		t.Fatalf("password reset failed: %d %s", upd2.Code, upd2.Body.String())
+	}
+	var updated models.User
+	_ = json.Unmarshal(upd2.Body.Bytes(), &updated)
+	if updated.FailedAttempts != 0 {
+		t.Fatalf("expected failedAttempts reset to 0 after password update, got %d", updated.FailedAttempts)
+	}
+	oldL := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "turkce_mudur", "password": trPass}, nil)
+	if oldL.Code != http.StatusUnauthorized {
+		t.Fatalf("old password should fail with 401, got %d", oldL.Code)
+	}
+	newL := doReq(srv, "POST", "/api/auth/login", map[string]string{"username": "turkce_mudur", "password": newPass}, nil)
+	if newL.Code != http.StatusOK {
+		t.Fatalf("new password login failed: %d", newL.Code)
+	}
+}
